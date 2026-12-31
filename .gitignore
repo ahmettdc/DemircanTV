@@ -1,0 +1,27 @@
+# Gradle / Android Studio
+.gradle/
+.kotlin/
+build/
+captures/
+.idea/
+*.iml
+.DS_Store
+local.properties
+.externalNativeBuild/
+.cxx/
+
+# Signing keys and secrets: never in the repo (they live in GitHub Secrets)
+*.jks
+*.keystore
+keystore.properties
+secrets.properties
+*.p12
+*.pem
+
+# Your own playlists: they carry the provider account
+*.m3u
+*.m3u8
+
+# Build outputs
+*.apk
+*.aab

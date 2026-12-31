@@ -1,0 +1,18 @@
+<!-- 320x180 is the size Android TV asks for; it is drawn once on the home screen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:ignore="VectorRaster"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path
+        android:fillColor="#0F1418"
+        android:pathData="M0,0h320v180h-320z" />
+    <path
+        android:fillColor="#FF6B45"
+        android:pathData="M138,58L182,90L138,122Z" />
+    <path
+        android:fillColor="#E8EDF0"
+        android:pathData="M120,140h80v6h-80z" />
+</vector>

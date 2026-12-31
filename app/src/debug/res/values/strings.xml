@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Debug build installs next to the release build, under its own name. -->
+    <string name="app_name">DemircanTV Dev</string>
+</resources>

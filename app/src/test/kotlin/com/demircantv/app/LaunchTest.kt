@@ -1,0 +1,128 @@
+package com.demircantv.app
+
+import android.graphics.Bitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.demircantv.app.ui.MainViewModel
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/**
+ * Starts the real app on the JVM (Robolectric) at the tablet's size and walks through every screen
+ * that needs no network. Catches crashes at start-up and in layout; writes a picture of each screen
+ * to app/build/screenshots/ so they can be compared with the design canvas.
+ */
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w1280dp-h800dp-land-mdpi")
+class LaunchTest {
+
+    @get:Rule
+    val compose = createAndroidComposeRule<MainActivity>()
+
+    private val vm: MainViewModel get() = ViewModelProvider(compose.activity)[MainViewModel::class.java]
+
+    @Test
+    fun firstLaunchAsksForAList() {
+        waitFor("Liste ekle")
+        compose.onNodeWithText("Kaydet ve yükle").assertIsNotEnabled()
+        shot("25-ilk-acilis")
+
+        compose.onNodeWithText("M3U adresi").performTextInput("http://example.invalid/get.php?username=u&password=p")
+        compose.onNodeWithText("Kaydet ve yükle").assertIsEnabled()
+        compose.onNodeWithText("✓ Adres geçerli görünüyor").assertExists()
+    }
+
+    @Test
+    fun everyTabDrawsTheLibrary() {
+        waitFor("Liste ekle")
+        File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)
+        val loaded = runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached() }
+        assertTrue("sample list should load", loaded)
+        val lib = vm.library.value!!
+        assertEquals(4, lib.channels.size) // the two TRT 1 entries become one channel
+        assertEquals(2, lib.movies.size)
+        assertEquals(1, lib.series.size)
+
+        compose.runOnUiThread { vm.finishImport() }
+        waitFor("Listeden bir kanal seç")
+        compose.onNodeWithText("Ulusal · 2 kaynak").assertExists()
+        shot("20-canli-tv")
+
+        compose.onNodeWithText("Filmler").performClick()
+        waitFor("2 film")
+        shot("22-filmler")
+
+        compose.onNodeWithText("Diziler").performClick()
+        waitFor("1 dizi")
+        shot("diziler")
+
+        compose.onNodeWithText("2 sezon · 3 bölüm").performClick()
+        waitFor("2. Sezon")
+        shot("29-dizi-detayi")
+        compose.onNodeWithText("2. Sezon").performClick()
+        waitFor("B1 · Bölüm 1")
+        compose.runOnUiThread { vm.back() }
+
+        waitFor("Ayarlar")
+        compose.onNodeWithText("Ayarlar").performClick()
+        waitFor("Gruplar")
+        shot("28-ayarlar")
+    }
+
+    private fun waitFor(text: String) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun shot(name: String) {
+        compose.waitForIdle()
+        val dir = File("build/screenshots").apply { mkdirs() }
+        File(dir, "$name.png").outputStream().use {
+            compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+    private companion object {
+        // Fake hosts only (.invalid never resolves).
+        val SAMPLE = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="trt1.tr" group-title="Ulusal",TR: TRT 1 FHD
+            http://example.invalid/live/u/p/1.ts
+            #EXTINF:-1 tvg-id="trt1.tr" group-title="Ulusal",TR: TRT 1 HD
+            http://example.invalid/live/u/p/2.ts
+            #EXTINF:-1 group-title="Ulusal",Show TV
+            http://example.invalid/live/u/p/3.ts
+            #EXTINF:-1 group-title="Haber",NTV HD
+            http://example.invalid/live/u/p/4.ts
+            #EXTINF:-1 group-title="Haber",Habertürk
+            http://example.invalid/live/u/p/5.ts
+            #EXTINF:-1 group-title="Filmler | Aksiyon",Kara Şövalye (2008)
+            http://example.invalid/movie/u/p/10.mp4
+            #EXTINF:-1 group-title="Filmler | Dram",Kış Uykusu (2014)
+            http://example.invalid/movie/u/p/11.mkv
+            #EXTINF:-1 group-title="Yerli Diziler",Kuzey Güney S01E01
+            http://example.invalid/series/u/p/20.mkv
+            #EXTINF:-1 group-title="Yerli Diziler",Kuzey Güney S01E02
+            http://example.invalid/series/u/p/21.mkv
+            #EXTINF:-1 group-title="Yerli Diziler",Kuzey Güney S02E01
+            http://example.invalid/series/u/p/22.mkv
+        """.trimIndent()
+    }
+}

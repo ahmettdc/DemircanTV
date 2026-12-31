@@ -1,0 +1,105 @@
+package com.demircantv.app.ui.tablet
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.demircantv.app.R
+import com.demircantv.app.ui.MainViewModel
+import com.demircantv.app.ui.theme.Dtv
+
+/** Screen 21 (first step) with the error card of screen 27. Gestures and PiP come next. */
+@Composable
+fun PlayerScreen(vm: MainViewModel) {
+    val ui by vm.player.ui.collectAsStateWithLifecycle()
+    ImmersiveMode()
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        VideoSurface(vm.player.player, Modifier.fillMaxSize(), controls = true)
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().safeDrawingPadding().padding(16.dp),
+        ) {
+            RoundIcon(R.drawable.ic_back, "Geri") { vm.back() }
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(ui.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val source = if (ui.sourceCount > 1) "${ui.sourceLabel} · ${ui.sourceCount} kaynak" else ui.sourceLabel
+                if (source.isNotBlank()) Text(source, color = Dtv.TextSoft, fontSize = 14.sp)
+            }
+            if (ui.isLive) LiveBadge()
+            Spacer(Modifier.weight(1f))
+            if (ui.isLive) {
+                RoundIcon(R.drawable.ic_skip_previous, "Önceki kanal") { vm.zap(-1) }
+                RoundIcon(R.drawable.ic_skip_next, "Sonraki kanal") { vm.zap(1) }
+            }
+        }
+
+        ui.error?.let { message -> ErrorCard(vm, message, ui, Modifier.align(Alignment.Center)) }
+    }
+}
+
+@Composable
+private fun ErrorCard(vm: MainViewModel, message: String, ui: com.demircantv.app.player.PlayerController.Ui, modifier: Modifier) {
+    val limit = ui.failures.any { it.reason == "HTTP 403" || it.reason == "HTTP 401" || it.reason == "HTTP 429" }
+    Column(
+        modifier = modifier
+            .widthIn(max = 660.dp)
+            .padding(24.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xF7161D22))
+            .padding(28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Yayın açılamadı", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+        Text("${ui.title}: $message", color = Dtv.TextSoft, fontSize = 17.sp)
+        if (limit) {
+            Text(
+                "Sağlayıcının bağlantı sınırı dolmuş olabilir. Aynı anda TV'de de izleniyorsa birini kapat.",
+                color = Dtv.TextSoft,
+                fontSize = 15.sp,
+                modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0x0FFFFFFF)).padding(12.dp),
+            )
+        }
+        ui.failures.forEach { f ->
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(f.time, color = Dtv.Muted, fontSize = 15.sp, fontFamily = FontFamily.Monospace)
+                Text(f.source, color = Color.White, fontSize = 15.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(80.dp))
+                Text(f.reason, color = Dtv.TextSoft, fontSize = 15.sp, fontFamily = FontFamily.Monospace)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = vm.player::retry,
+                colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
+            ) { Text("Şimdi yeniden dene", fontWeight = FontWeight.ExtraBold) }
+            if (ui.isLive) OutlinedButton(onClick = { vm.zap(1) }) { Text("Sonraki kanal") }
+            OutlinedButton(onClick = vm::back) { Text(if (ui.isLive) "Kanal listesi" else "Geri") }
+        }
+    }
+}

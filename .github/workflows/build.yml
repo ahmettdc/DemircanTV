@@ -1,0 +1,64 @@
+name: Derleme
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Testler ve debug APK
+        run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Test ekran görüntüleri
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ekran-goruntuleri
+          path: app/build/screenshots/*.png
+          if-no-files-found: ignore
+
+      - name: Debug APK'yı sakla
+        uses: actions/upload-artifact@v4
+        with:
+          name: DemircanTV-debug
+          path: app/build/outputs/apk/debug/*.apk
+
+      # v1.4 gibi bir etiket atınca: imzalı APK derlenir ve GitHub Releases'e konur.
+      # Uygulamanın otomatik güncellemesi buradan okur.
+      - name: İmzalı sürüm
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          DEMIRCANTV_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          DEMIRCANTV_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          DEMIRCANTV_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "KEYSTORE_BASE64 gizli değeri yok: imzasız APK güncellenemez, sürüm yapılmadı." >&2
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          export DEMIRCANTV_KEYSTORE="$RUNNER_TEMP/release.jks"
+          VERSION="${GITHUB_REF_NAME#v}"
+          ./gradlew :app:assembleRelease -PversionName="$VERSION" -PversionCode="${{ github.run_number }}"
+          cp app/build/outputs/apk/release/app-release.apk "DemircanTV-$GITHUB_REF_NAME.apk"
+          gh release create "$GITHUB_REF_NAME" "DemircanTV-$GITHUB_REF_NAME.apk" --title "DemircanTV $GITHUB_REF_NAME" --generate-notes
+          rm -f "$RUNNER_TEMP/release.jks"

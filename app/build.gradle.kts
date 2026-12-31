@@ -1,0 +1,100 @@
+// Tablet (stage 1) and TV (stage 2) share this one app; the shared logic lives in :core.
+// Kotlin is built in since AGP 9, so no org.jetbrains.kotlin.android plugin here.
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+// Release signing comes from GitHub Secrets (see .github/workflows/build.yml). Never commit a keystore.
+val keystorePath = providers.environmentVariable("DEMIRCANTV_KEYSTORE")
+
+android {
+    namespace = "com.demircantv.app"
+    // Compose 1.13 and Coil 3.7 need compileSdk 37.1 or later. This only affects compiling, not which devices it runs on.
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+
+    defaultConfig {
+        applicationId = "com.demircantv.app"
+        minSdk = 30 // the TV: Philips 55PUS8057, Android TV 11
+        targetSdk = 36 // the tablet: Galaxy Tab S11 Ultra, Android 16
+        versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("versionName").orNull ?: "0.1.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            if (keystorePath.isPresent) {
+                storeFile = file(keystorePath.get())
+                storePassword = providers.environmentVariable("DEMIRCANTV_KEYSTORE_PASSWORD").orNull
+                keyAlias = providers.environmentVariable("DEMIRCANTV_KEY_ALIAS").orNull
+                keyPassword = providers.environmentVariable("DEMIRCANTV_KEY_PASSWORD").orNull
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Installs next to the release build as "DemircanTV Dev".
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
+        release {
+            isMinifyEnabled = false
+            if (keystorePath.isPresent) signingConfig = signingConfigs.getByName("release")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        // targetSdk follows the tablet (Android 16, API 36); raise it after testing on a newer Android.
+        disable += "OldTargetApi"
+    }
+
+    testOptions {
+        // Robolectric runs the app on the JVM: a launch test without a device or emulator.
+        unitTests.isIncludeAndroidResources = true
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+}
+
+dependencies {
+    implementation(project(":core"))
+
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.datastore.preferences)
+    implementation(libs.kotlinx.coroutines.android)
+
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.material3)
+
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.datasource.okhttp)
+    implementation(libs.media3.ui)
+
+    implementation(libs.okhttp)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
+
+    testImplementation(libs.junit4)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.test.junit)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+}

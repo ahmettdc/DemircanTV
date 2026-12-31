@@ -8,6 +8,9 @@ plugins {
 // Release signing comes from GitHub Secrets (see .github/workflows/build.yml). Never commit a keystore.
 val keystorePath = providers.environmentVariable("DEMIRCANTV_KEYSTORE")
 
+/** An environment variable, or null when it is missing or blank (an unset GitHub secret arrives as ""). */
+fun env(name: String): String? = providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.demircantv.app"
     // Compose 1.13 and Coil 3.7 need compileSdk 37.1 or later. This only affects compiling, not which devices it runs on.
@@ -27,9 +30,11 @@ android {
         create("release") {
             if (keystorePath.isPresent) {
                 storeFile = file(keystorePath.get())
-                storePassword = providers.environmentVariable("DEMIRCANTV_KEYSTORE_PASSWORD").orNull
-                keyAlias = providers.environmentVariable("DEMIRCANTV_KEY_ALIAS").orNull
-                keyPassword = providers.environmentVariable("DEMIRCANTV_KEY_PASSWORD").orNull
+                val storePass = env("DEMIRCANTV_KEYSTORE_PASSWORD")
+                storePassword = storePass
+                // The alias is not secret; PKCS12 keystores use one password for the store and the key.
+                keyAlias = env("DEMIRCANTV_KEY_ALIAS") ?: "demircantv"
+                keyPassword = env("DEMIRCANTV_KEY_PASSWORD") ?: storePass
             }
         }
     }

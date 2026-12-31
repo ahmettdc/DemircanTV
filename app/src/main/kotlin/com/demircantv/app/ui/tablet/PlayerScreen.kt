@@ -51,6 +51,7 @@ fun PlayerScreen(vm: MainViewModel) {
                 Text(ui.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val source = if (ui.sourceCount > 1) "${ui.sourceLabel} · ${ui.sourceCount} kaynak" else ui.sourceLabel
                 if (source.isNotBlank()) Text(source, color = Dtv.TextSoft, fontSize = 14.sp)
+                ui.status?.let { Text("Yükleniyor · $it", color = Dtv.Muted, fontSize = 13.sp) }
             }
             if (ui.isLive) LiveBadge()
             Spacer(Modifier.weight(1f))

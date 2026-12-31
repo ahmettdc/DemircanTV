@@ -236,7 +236,12 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, modifier: Modi
                 VideoSurface(vm.player.player, Modifier.fillMaxSize())
                 Box(Modifier.fillMaxSize().clickable { vm.openFullscreen() })
                 Box(Modifier.align(Alignment.TopEnd).padding(12.dp)) { LiveBadge() }
-                if (ui.buffering) CircularProgressIndicator(color = Dtv.Accent)
+                if (ui.buffering) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(color = Dtv.Accent)
+                        ui.status?.let { Text(it, color = Dtv.TextSoft, fontSize = 13.sp) }
+                    }
+                }
                 ui.error?.let { message ->
                     Column(
                         Modifier.fillMaxSize().background(Color(0xCC05080A)).clickable { vm.openFullscreen() }.padding(20.dp),

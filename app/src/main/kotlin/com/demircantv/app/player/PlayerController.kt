@@ -9,12 +9,16 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.exoplayer.source.LoadEventInfo
-import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.demircantv.core.merge.Source
 import com.demircantv.core.util.CookieChallenge
@@ -43,6 +47,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * One ExoPlayer for the whole app. Plays a channel's sources in order: when one fails it moves
@@ -69,6 +74,8 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         val sourceCount: Int = 0,
         val buffering: Boolean = false,
         val playing: Boolean = false,
+        /** While loading: how much has arrived, so a long wait is not a mystery. */
+        val status: String? = null,
         val error: String? = null,
         val failures: List<Failure> = emptyList(),
     ) {
@@ -108,13 +115,30 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     private var attempt = Attempt(null, userAgent)
     private val failures = ArrayList<Failure>()
 
-    // What the current attempt received, to explain a live stream that stops without an error.
-    private var loadedBytes = 0L
-    private var lastType: String? = null
+    // What the current attempt received, to explain a live stream that stops or stalls without an error.
+    // Written on Media3's loading thread.
+    private val loadedBytes = AtomicLong()
+    @Volatile private var lastType: String? = null
     private var playingSince = 0L
     private var firstFrame = false
     private var reconnects = 0
-    private var stallJob: Job? = null
+    private var watchJob: Job? = null
+
+    private val transfer = object : TransferListener {
+        override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+
+        override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+            (source as? HttpDataSource)?.responseHeaders?.entries
+                ?.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+                ?.value?.firstOrNull()?.let { lastType = it }
+        }
+
+        override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+            if (isNetwork) loadedBytes.addAndGet(bytesTransferred.toLong())
+        }
+
+        override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+    }
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     init {
@@ -122,12 +146,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     _ui.update { it.copy(buffering = playbackState == Player.STATE_BUFFERING) }
-                    stallJob?.cancel()
-                    when (playbackState) {
-                        Player.STATE_BUFFERING -> watchStall()
-                        Player.STATE_ENDED -> if (_ui.value.isLive && sources.isNotEmpty()) liveEnded()
-                        else -> Unit
-                    }
+                    if (playbackState == Player.STATE_ENDED && _ui.value.isLive && sources.isNotEmpty()) liveEnded()
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -141,20 +160,6 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
 
                 override fun onPlayerError(error: PlaybackException) {
                     handleError(error)
-                }
-            },
-        )
-        player.addAnalyticsListener(
-            object : AnalyticsListener {
-                override fun onLoadCompleted(
-                    eventTime: AnalyticsListener.EventTime,
-                    loadEventInfo: LoadEventInfo,
-                    mediaLoadData: MediaLoadData,
-                ) {
-                    loadedBytes += loadEventInfo.bytesLoaded
-                    loadEventInfo.responseHeaders.entries
-                        .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
-                        ?.value?.firstOrNull()?.let { lastType = it }
                 }
             },
         )
@@ -188,7 +193,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
 
     fun stop() {
         probeJob?.cancel()
-        stallJob?.cancel()
+        watchJob?.cancel()
         player.stop()
         player.clearMediaItems()
         sources = emptyList()
@@ -217,7 +222,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
 
     private fun load() {
         val source = sources[index]
-        val dataSource = OkHttpDataSource.Factory(http).setUserAgent(attempt.userAgent)
+        val dataSource = OkHttpDataSource.Factory(http).setUserAgent(attempt.userAgent).setTransferListener(transfer)
         source.referrer?.let { dataSource.setDefaultRequestProperties(mapOf("Referer" to it)) }
         val item = MediaItem.Builder()
             .setUri(attempt.url ?: source.url)
@@ -231,23 +236,30 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             }
             .build()
         val mediaSource = try {
-            DefaultMediaSourceFactory(dataSource).createMediaSource(item)
+            if (attempt.format == Kind.HLS) {
+                HlsMediaSource.Factory(dataSource)
+                    .setExtractorFactory(DefaultHlsExtractorFactory(TS_FLAGS, true))
+                    .createMediaSource(item)
+            } else {
+                DefaultMediaSourceFactory(dataSource, DefaultExtractorsFactory().setTsExtractorFlags(TS_FLAGS)).createMediaSource(item)
+            }
         } catch (_: IllegalStateException) {
             // e.g. rtsp:// or Smooth Streaming: Media3 has no player for it in this app.
             giveUp("Bu yayın türü desteklenmiyor")
             return
         }
-        loadedBytes = 0
+        loadedBytes.set(0)
         lastType = null
         playingSince = 0
         firstFrame = false
         player.setMediaSource(mediaSource)
         player.prepare()
         player.playWhenReady = true
+        watch()
         val label = labelOf(index) +
             (attempt.url?.let { " · " + addressLabel() } ?: "") +
             (if (attempt.userAgent == VLC_USER_AGENT) " · VLC kimliği" else "")
-        _ui.update { it.copy(sourceIndex = index, sourceLabel = label, error = null) }
+        _ui.update { it.copy(sourceIndex = index, sourceLabel = label, error = null, status = null) }
     }
 
     private fun handleError(error: PlaybackException) {
@@ -273,26 +285,64 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             load()
             return
         }
-        val type = lastType?.substringBefore(';')?.trim()?.ifEmpty { null } ?: "türü yok"
-        val size = if (loadedBytes < 1024) "$loadedBytes bayt" else "${loadedBytes / 1024} KB"
-        val noVideo = loadedBytes > 0 && !player.currentTracks.containsType(C.TRACK_TYPE_VIDEO)
+        val bytes = loadedBytes.get()
         giveUp(
             when {
-                loadedBytes == 0L && played == 0L -> "Yayın boş geldi ($type)"
-                !firstFrame -> "Görüntü gelmeden bitti: $size geldi ($type)" + if (noVideo) ", görüntü izi yok" else ""
-                else -> "Yayın ${played / 1000} sn sonra kesildi ($size, $type)"
+                bytes == 0L && played == 0L -> "Yayın boş geldi (${typeText()})"
+                !firstFrame -> "Görüntü gelmeden bitti: ${size(bytes)} geldi (${typeText()}) · ${tracksText()}"
+                else -> "Yayın ${played / 1000} sn sonra kesildi (${size(bytes)}, ${typeText()})"
             },
         )
     }
 
-    /** Buffering that never ends looks like a black screen: give up on the address after a while. */
-    private fun watchStall() {
-        stallJob = scope.launch {
-            delay(STALL_MS)
-            if (player.playbackState == Player.STATE_BUFFERING && sources.isNotEmpty()) {
-                val size = if (loadedBytes < 1024) "$loadedBytes bayt" else "${loadedBytes / 1024} KB"
-                giveUp("${STALL_MS / 1000} sn boyunca yayın verisi gelmedi ($size)")
+    /**
+     * Watches the attempt once a second: shows how much has arrived while loading, and gives up on
+     * an address that keeps loading for [STALL_MS] (a black screen with a spinner tells nobody anything).
+     */
+    private fun watch() {
+        watchJob?.cancel()
+        watchJob = scope.launch {
+            var waitingSince = SystemClock.elapsedRealtime()
+            while (true) {
+                delay(1000)
+                val now = SystemClock.elapsedRealtime()
+                val waiting = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING
+                if (!waiting) {
+                    waitingSince = now
+                    if (_ui.value.status != null) _ui.update { it.copy(status = null) }
+                    continue
+                }
+                val bytes = loadedBytes.get()
+                val waited = (now - waitingSince) / 1000
+                _ui.update { it.copy(status = "${size(bytes)} geldi · $waited sn") }
+                if (now - waitingSince >= STALL_MS) {
+                    giveUp(
+                        if (bytes == 0L) "${STALL_MS / 1000} sn boyunca hiç veri gelmedi"
+                        else "Veri geldi (${size(bytes)}, ${typeText()}) ama oynatılamadı · ${tracksText()}",
+                    )
+                    return@launch
+                }
             }
+        }
+    }
+
+    private fun size(bytes: Long): String = when {
+        bytes < 1024 -> "$bytes bayt"
+        bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+        else -> String.format(Locale.forLanguageTag("tr"), "%.1f MB", bytes / 1048576.0)
+    }
+
+    private fun typeText(): String = lastType?.substringBefore(';')?.trim()?.ifEmpty { null } ?: "türü yok"
+
+    /** The tracks Media3 found, with codec and whether this device can play them: "avc 1920x1080, mp4a-latm". */
+    private fun tracksText(): String {
+        val groups = player.currentTracks.groups
+        if (groups.isEmpty()) return "ses/görüntü izi bulunamadı"
+        return groups.take(5).joinToString(", ") { group ->
+            val format = group.getTrackFormat(0)
+            val codec = format.sampleMimeType?.substringAfter('/') ?: format.containerMimeType?.substringAfter('/') ?: "?"
+            val video = if (group.type == C.TRACK_TYPE_VIDEO && format.width > 0) " ${format.width}x${format.height}" else ""
+            codec + video + if (group.isSupported) "" else " (desteklenmiyor)"
         }
     }
 
@@ -474,6 +524,9 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         const val VLC_USER_AGENT = "VLC/3.0.21 LibVLC/3.0.21"
         const val PROBE_BYTES = 4096L
         const val STALL_MS = 25_000L
+        /** Broadcast streams often lack IDR frames and access unit delimiters: without these, Media3 waits forever. */
+        const val TS_FLAGS = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+            DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
         const val MIN_REAL_PLAY_MS = 20_000L
         const val RECONNECT_RESET_MS = 120_000L
         const val MAX_RECONNECTS = 5

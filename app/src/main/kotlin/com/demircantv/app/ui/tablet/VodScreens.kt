@@ -22,12 +22,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -185,7 +186,9 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
         return
     }
     val seasons = series.seasons
-    var season by rememberSaveable(seriesId) { mutableIntStateOf(seasons.keys.first()) }
+    // An Xtream series has no episodes until they arrive; the first season is picked then.
+    var picked by rememberSaveable(seriesId) { mutableStateOf<Int?>(null) }
+    val season = picked?.takeIf { it in seasons } ?: seasons.keys.firstOrNull() ?: 1
     Row(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
         Column(Modifier.width(320.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
@@ -204,14 +207,39 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                 }
             }
             Text(series.title, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-            Text("${seasons.size} sezon · ${series.episodes.size} bölüm · ${series.group}", color = Dtv.Muted, fontSize = 15.sp)
+            Text(
+                if (series.episodes.isEmpty()) series.group else "${seasons.size} sezon · ${series.episodes.size} bölüm · ${series.group}",
+                color = Dtv.Muted,
+                fontSize = 15.sp,
+            )
             Text("Özet ve oyuncular 3. aşamada TMDB'den gelecek.", color = Color(0xFF6F7C85), fontSize = 14.sp)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (series.episodes.isEmpty()) {
+                val loading = vm.episodesLoading == seriesId
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    when {
+                        loading -> {
+                            CircularProgressIndicator(color = Dtv.Accent)
+                            Text("Bölümler yükleniyor", color = Dtv.TextSoft, fontSize = 17.sp)
+                        }
+                        series.xtreamId != null -> {
+                            Text(vm.episodesError ?: "Bu dizide bölüm yok.", color = Dtv.TextSoft, fontSize = 17.sp)
+                            OutlinedButton(onClick = { vm.loadEpisodes(seriesId) }) { Text("Yeniden dene") }
+                        }
+                        else -> Text("Bu dizide bölüm yok.", color = Dtv.TextSoft, fontSize = 17.sp)
+                    }
+                }
+                return@Column
+            }
             ChipRow(
                 items = seasons.keys.map { ChipItem(it.toString(), if (it == 0) "Özel" else "$it. Sezon") },
                 selected = season.toString(),
-                onSelect = { key -> key?.toIntOrNull()?.let { season = it } },
+                onSelect = { key -> key?.toIntOrNull()?.let { picked = it } },
             )
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                 items(seasons[season].orEmpty(), key = { it.id }) { ep ->

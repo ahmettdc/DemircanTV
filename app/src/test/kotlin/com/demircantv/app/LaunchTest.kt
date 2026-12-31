@@ -1,5 +1,7 @@
 package com.demircantv.app
 
+import com.demircantv.app.data.PlaylistConfig
+import com.demircantv.app.data.SourceKind
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsEnabled
@@ -51,10 +53,21 @@ class LaunchTest {
     }
 
     @Test
+    fun xtreamTakesTheLoginFromAPastedAddress() {
+        waitFor("Liste ekle")
+        compose.onNodeWithText("Xtream").performClick()
+        compose.onNodeWithText("Kaydet ve yükle").assertIsNotEnabled()
+        compose.onNodeWithText("Sunucu adresi").performTextInput("http://panel.example.invalid:8080/get.php?username=u1&password=p1&type=m3u_plus")
+        compose.onNodeWithText("✓ Sunucu: http://panel.example.invalid:8080").assertExists()
+        compose.onNodeWithText("Kaydet ve yükle").assertIsEnabled()
+        shot("25-xtream")
+    }
+
+    @Test
     fun everyTabDrawsTheLibrary() {
         waitFor("Liste ekle")
         File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)
-        val loaded = runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached() }
+        val loaded = runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(PlaylistConfig("Test", "http://example.invalid/list.m3u", SourceKind.URL, false)) }
         assertTrue("sample list should load", loaded)
         val lib = vm.library.value!!
         assertEquals(4, lib.channels.size) // the two TRT 1 entries become one channel

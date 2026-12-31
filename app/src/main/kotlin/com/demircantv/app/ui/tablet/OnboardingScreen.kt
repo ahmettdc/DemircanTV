@@ -1,5 +1,12 @@
 package com.demircantv.app.ui.tablet
 
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import com.demircantv.app.data.SourceKind
+import com.demircantv.app.data.XtreamAccount
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -60,9 +67,33 @@ fun OnboardingScreen(vm: MainViewModel) {
     val existing by vm.playlist.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    var mode by rememberSaveable { mutableIntStateOf(if (existing?.isFile == true) 1 else 0) }
+    val saved = existing?.xtream
+    var mode by rememberSaveable {
+        mutableIntStateOf(
+            when (existing?.kind) {
+                SourceKind.FILE -> 1
+                SourceKind.XTREAM -> 2
+                else -> 0
+            },
+        )
+    }
     var name by rememberSaveable { mutableStateOf(existing?.name ?: "Ev listesi") }
-    var url by rememberSaveable { mutableStateOf(existing?.takeIf { !it.isFile }?.source ?: "") }
+    var url by rememberSaveable { mutableStateOf(existing?.takeIf { it.kind == SourceKind.URL }?.source ?: "") }
+    var server by rememberSaveable { mutableStateOf(saved?.server ?: "") }
+    var user by rememberSaveable { mutableStateOf(saved?.user ?: "") }
+    var pass by rememberSaveable { mutableStateOf(saved?.pass ?: "") }
+    var showPass by rememberSaveable { mutableStateOf(false) }
+    // A whole M3U or stream address pasted into the server field fills in the login too.
+    val takeServer: (String) -> Unit = { text ->
+        server = text
+        XtreamAccount.parseInput(text)?.let { input ->
+            if (input.user != null && input.pass != null) {
+                server = input.server
+                user = input.user
+                pass = input.pass
+            }
+        }
+    }
     var fileUri by rememberSaveable { mutableStateOf(existing?.takeIf { it.isFile }?.source) }
     var fileLabel by rememberSaveable { mutableStateOf<String?>(null) }
     var refreshOnStart by rememberSaveable { mutableStateOf(existing?.refreshOnStart ?: true) }
@@ -77,7 +108,12 @@ fun OnboardingScreen(vm: MainViewModel) {
 
     val trimmed = url.trim()
     val urlOk = (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) && trimmed.length > 10
-    val canSave = if (mode == 0) urlOk else fileUri != null
+    val serverInput = XtreamAccount.parseInput(server)
+    val canSave = when (mode) {
+        0 -> urlOk
+        1 -> fileUri != null
+        else -> serverInput != null && user.isNotBlank() && pass.isNotBlank()
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
         val wide = maxWidth >= 840.dp
@@ -93,9 +129,9 @@ fun OnboardingScreen(vm: MainViewModel) {
             ) {
                 Text("Liste ekle", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
                 Segmented(
-                    labels = listOf("Bağlantı", "Dosyadan", "Xtream · 3. aşama"),
+                    labels = listOf("Bağlantı", "Dosyadan", "Xtream"),
                     selected = mode,
-                    enabled = listOf(true, true, false),
+                    enabled = listOf(true, true, true),
                     onSelect = { mode = it },
                 )
                 OutlinedTextField(
@@ -120,6 +156,46 @@ fun OnboardingScreen(vm: MainViewModel) {
                         }
                     }
                     if (urlOk) Text("✓ Adres geçerli görünüyor", color = Color(0xFF9FD3B0), fontSize = 15.sp)
+                } else if (mode == 2) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = server,
+                            onValueChange = takeServer,
+                            label = { Text("Sunucu adresi") },
+                            placeholder = { Text("http://sunucu-adresi:8080") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(onClick = { pasteInto(context)?.let(takeServer) }, modifier = Modifier.height(56.dp)) {
+                            Text("Yapıştır")
+                        }
+                    }
+                    OutlinedTextField(
+                        value = user,
+                        onValueChange = { user = it },
+                        label = { Text("Kullanıcı adı") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = pass,
+                        onValueChange = { pass = it },
+                        label = { Text("Şifre") },
+                        singleLine = true,
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            TextButton(onClick = { showPass = !showPass }) { Text(if (showPass) "Gizle" else "Göster") }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        serverInput?.let { "✓ Sunucu: ${it.server}" }
+                            ?: "Sağlayıcının verdiği M3U bağlantısını sunucu alanına yapıştırırsan kullanıcı adı ve şifre kendiliğinden dolar.",
+                        color = if (serverInput != null) Color(0xFF9FD3B0) else Dtv.Muted,
+                        fontSize = 15.sp,
+                    )
                 } else {
                     Column(
                         modifier = Modifier
@@ -148,7 +224,13 @@ fun OnboardingScreen(vm: MainViewModel) {
                     Text("Her açılışta güncelle (düzenlemelerin korunur)", color = Dtv.Text, fontSize = 16.sp)
                 }
                 Button(
-                    onClick = { vm.savePlaylist(name, if (mode == 0) trimmed else fileUri.orEmpty(), mode == 1, refreshOnStart) },
+                    onClick = {
+                        when (mode) {
+                            0 -> vm.savePlaylist(name, trimmed, SourceKind.URL, refreshOnStart)
+                            1 -> vm.savePlaylist(name, fileUri.orEmpty(), SourceKind.FILE, refreshOnStart)
+                            else -> serverInput?.let { vm.saveXtream(name, it.server, user, pass, refreshOnStart) }
+                        }
+                    },
                     enabled = canSave,
                     colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
                     modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -193,7 +275,7 @@ private fun Brand() {
         )
         Text("Listeni ekle, hemen izle", fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
         Text(
-            "M3U bağlantını yapıştır. Canlı kanallar, filmler ve diziler kendiliğinden ayrılır; aynı kanalın kaynakları birleşir.",
+            "M3U bağlantını yapıştır ya da Xtream hesabınla gir. Canlı kanallar, filmler ve diziler ayrılır; aynı kanalın kaynakları birleşir.",
             fontSize = 18.sp,
             color = Dtv.TextSoft,
         )
@@ -213,7 +295,7 @@ private fun Brand() {
             }
         }
         Text(
-            "Liste adresi bu cihazda şifreli saklanır, hiçbir yere gönderilmez.",
+            "Liste adresi ve giriş bilgileri bu cihazda şifreli saklanır; yalnızca sağlayıcının sunucusuna gider.",
             fontSize = 15.sp,
             color = Dtv.Muted,
         )

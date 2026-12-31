@@ -35,8 +35,10 @@ data class Series(
     val title: String,
     val group: String,
     val poster: String?,
-    /** Sorted by season, then episode. */
+    /** Sorted by season, then episode. Empty until loaded for an Xtream series. */
     val episodes: List<Episode>,
+    /** Set for a series from an Xtream account: its episodes are fetched when it is opened. */
+    val xtreamId: String? = null,
 ) {
     val seasons: Map<Int, List<Episode>> get() = episodes.groupBy { it.season }.toSortedMap()
 }
@@ -86,6 +88,8 @@ object LibraryBuilder {
         playlist: Playlist,
         overrides: Map<String, GroupOverride> = emptyMap(),
         splitUrls: Set<String> = emptySet(),
+        /** Series that come ready made (an Xtream account's list), next to those built from episodes. */
+        extraSeries: List<Series> = emptyList(),
         onStep: (BuildStep) -> Unit = {},
     ): Library {
         onStep(BuildStep.CLASSIFY)
@@ -108,7 +112,7 @@ object LibraryBuilder {
         val channels = SourceMerger.merge(live, splitUrls)
 
         onStep(BuildStep.SERIES)
-        val series = buildSeries(episodes)
+        val series = buildSeries(episodes) + extraSeries
         val movieList = movies.map(::toMovie).distinctBy { it.id }
 
         return Library(

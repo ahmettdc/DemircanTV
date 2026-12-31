@@ -9,6 +9,9 @@ import androidx.lifecycle.viewModelScope
 import com.demircantv.app.DemircanApp
 import com.demircantv.app.data.ImportState
 import com.demircantv.app.data.PlaylistConfig
+import com.demircantv.app.data.SourceKind
+import com.demircantv.app.data.XtreamAccount
+import com.demircantv.app.data.XtreamInfo
 import com.demircantv.app.player.ConnectionTest
 import com.demircantv.app.player.PlayerController
 import com.demircantv.core.library.Episode
@@ -77,6 +80,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val library: StateFlow<Library?> = repo.library
     val importState: StateFlow<ImportState> = repo.importState
+    val account: StateFlow<XtreamInfo?> = repo.account
     val playlist: StateFlow<PlaylistConfig?> =
         settings.playlist.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val favorites: StateFlow<Set<String>> =
@@ -95,7 +99,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val config = settings.playlist.first()
             when {
                 config == null -> screen = Screen.Onboarding
-                repo.loadCached() -> {
+                repo.loadCached(config) -> {
                     screen = Screen.Home
                     resumeLastChannel()
                     if (config.refreshOnStart) repo.refresh(config)
@@ -110,8 +114,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- playlist
 
-    fun savePlaylist(name: String, source: String, isFile: Boolean, refreshOnStart: Boolean) {
-        val config = PlaylistConfig(name.trim().ifEmpty { "Listem" }, source.trim(), isFile, refreshOnStart)
+    fun saveXtream(name: String, server: String, user: String, pass: String, refreshOnStart: Boolean) {
+        val account = XtreamAccount(server, user.trim(), pass.trim())
+        savePlaylist(name, account.apiUrl, SourceKind.XTREAM, refreshOnStart)
+    }
+
+    fun savePlaylist(name: String, source: String, kind: SourceKind, refreshOnStart: Boolean) {
+        val config = PlaylistConfig(name.trim().ifEmpty { "Listem" }, source.trim(), kind, refreshOnStart)
         screen = Screen.Import
         viewModelScope.launch {
             settings.savePlaylist(config)
@@ -174,6 +183,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openSeries(series: Series) {
         screen = Screen.SeriesDetail(series.id)
+        if (series.xtreamId != null && series.episodes.isEmpty()) loadEpisodes(series.id)
+    }
+
+    /** The Xtream series whose episodes are being fetched, and the last fetch's error. */
+    var episodesLoading by mutableStateOf<String?>(null)
+        private set
+    var episodesError by mutableStateOf<String?>(null)
+        private set
+
+    fun loadEpisodes(seriesId: String) {
+        val account = playlist.value?.xtream ?: return
+        episodesError = null
+        episodesLoading = seriesId
+        viewModelScope.launch {
+            val result = repo.loadEpisodes(account, seriesId)
+            if (episodesLoading == seriesId) episodesLoading = null
+            episodesError = result.exceptionOrNull()?.message
+        }
     }
 
     // ---------------------------------------------------------------- navigation

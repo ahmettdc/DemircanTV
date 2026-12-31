@@ -1,5 +1,7 @@
 package com.demircantv.app.ui.tablet
 
+import com.demircantv.app.data.SourceKind
+import com.demircantv.app.data.XtreamInfo
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -298,6 +300,7 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, modifier: Modi
 @Composable
 private fun SettingsTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     val playlist by vm.playlist.collectAsStateWithLifecycle()
+    val account by vm.account.collectAsStateWithLifecycle()
     Column(
         modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -307,9 +310,14 @@ private fun SettingsTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
             Text(playlist?.name ?: "Liste yok", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             val st = lib.stats
             Text("${st.channels} kanal · ${st.movies} film · ${st.series} dizi · ${st.mergedChannels} kanal birleşti", color = Dtv.Muted, fontSize = 15.sp)
-            playlist?.let { if (it.isFile) "Cihazdaki dosya" else hostOf(it.source) }?.let {
-                Text(it, color = Color(0xFF6F7C85), fontSize = 14.sp)
-            }
+            playlist?.let {
+                when (it.kind) {
+                    SourceKind.FILE -> "Cihazdaki dosya"
+                    SourceKind.XTREAM -> "Xtream · ${hostOf(it.source)}"
+                    SourceKind.URL -> hostOf(it.source)
+                }
+            }?.let { Text(it, color = Color(0xFF6F7C85), fontSize = 14.sp) }
+            account?.let { Text(accountText(it), color = Dtv.TextSoft, fontSize = 14.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = vm::refreshNow) {
                     Icon(painterResource(R.drawable.ic_refresh), null, modifier = Modifier.size(18.dp))
@@ -367,3 +375,13 @@ private fun reasonText(reason: Reason): String = when (reason) {
     Reason.GROUP_VOTE -> "grubun çoğunluğu"
     Reason.DEFAULT -> "ipucu yok, canlı sayıldı"
 }
+
+private fun accountText(info: XtreamInfo): String = buildList {
+    add(if (info.trial) "Deneme hesabı" else "Hesap etkin")
+    add(
+        info.expiry?.let {
+            "bitiş " + java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(it * 1000))
+        } ?: "süresiz",
+    )
+    info.maxConnections?.let { add("${info.activeConnections ?: 0}/$it bağlantı") }
+}.joinToString(" · ")

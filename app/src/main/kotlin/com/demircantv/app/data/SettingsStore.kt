@@ -10,13 +10,21 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-/** Where the playlist comes from. [source] is an http(s) address or a content:// file. */
+enum class SourceKind { URL, FILE, XTREAM }
+
+/**
+ * Where the playlist comes from. [source] is an http(s) M3U address, a content:// file, or for an
+ * Xtream account its player_api.php address (which carries the login, see [XtreamAccount]).
+ */
 data class PlaylistConfig(
     val name: String,
     val source: String,
-    val isFile: Boolean,
+    val kind: SourceKind,
     val refreshOnStart: Boolean,
-)
+) {
+    val isFile: Boolean get() = kind == SourceKind.FILE
+    val xtream: XtreamAccount? get() = if (kind == SourceKind.XTREAM) XtreamAccount.fromApiUrl(source) else null
+}
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
 
@@ -32,6 +40,7 @@ class SettingsStore(private val context: Context) {
         val playlistName = stringPreferencesKey("playlist_name")
         val playlistSource = stringPreferencesKey("playlist_source_enc")
         val playlistIsFile = booleanPreferencesKey("playlist_is_file")
+        val playlistKind = stringPreferencesKey("playlist_kind")
         val refreshOnStart = booleanPreferencesKey("refresh_on_start")
         val favorites = stringSetPreferencesKey("favorites")
         val lastChannel = stringPreferencesKey("last_channel")
@@ -49,6 +58,7 @@ class SettingsStore(private val context: Context) {
             it[Keys.playlistName] = config.name
             it[Keys.playlistSource] = encrypted
             it[Keys.playlistIsFile] = config.isFile
+            it[Keys.playlistKind] = config.kind.name
             it[Keys.refreshOnStart] = config.refreshOnStart
         }
     }
@@ -70,7 +80,8 @@ class SettingsStore(private val context: Context) {
         return PlaylistConfig(
             name = this[Keys.playlistName] ?: "Listem",
             source = source,
-            isFile = this[Keys.playlistIsFile] ?: false,
+            kind = this[Keys.playlistKind]?.let { k -> SourceKind.entries.firstOrNull { it.name == k } }
+                ?: if (this[Keys.playlistIsFile] == true) SourceKind.FILE else SourceKind.URL,
             refreshOnStart = this[Keys.refreshOnStart] ?: true,
         )
     }

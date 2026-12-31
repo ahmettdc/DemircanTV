@@ -45,8 +45,14 @@ Açılış testi uygulamayı emülatör olmadan bilgisayarda çalıştırır, he
 
 ## Tablete yükleme
 
-1. Tablette *Ayarlar › Uygulamalar › Özel erişim › Bilinmeyen uygulamaları yükle* altında dosya yöneticisine izin ver.
-2. APK'yı tablete at ve aç. Ya da USB hata ayıklama açıkken:
+En son sürüm her zaman bu bağlantıda (doğrudan .apk, giriş gerekmez):
+
+**https://github.com/ahmettdc/DemircanTV/releases/download/son-surum/DemircanTV.apk**
+
+1. Samsung'da *Ayarlar › Güvenlik ve gizlilik › Otomatik Engelleyici* kapalı olmalı.
+2. Bağlantıyı tablette aç, inen dosyaya dokun. Tarayıcı izin isterse *Bilinmeyen uygulamaları yükle* iznini ver.
+
+Bilgisayardan USB hata ayıklama açıkken:
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -56,8 +62,10 @@ Debug sürümü **DemircanTV Dev** adıyla, imzalı sürümün yanına ayrı uyg
 
 ## GitHub Actions
 
-- `main`'e her gönderimde: testler çalışır, debug APK derlenir. APK, Actions sekmesindeki çalıştırmanın altında *DemircanTV-debug* olarak indirilir.
-- `v0.1.0` gibi bir etiket atınca: imzalı APK derlenir ve **Releases**'e konur. Otomatik güncelleme buradan okuyacak.
+- `main`'e her gönderimde: testler çalışır, APK derlenir ve yukarıdaki sabit bağlantıya (**son-surum**) konur. Sürüm numarası her derlemede artar (0.1.1, 0.1.2…).
+  - İmza anahtarı eklendiyse imzalı APK konur: yeni sürüm eskisinin üzerine kurulur, ayarlar korunur.
+  - Anahtar yoksa deneme APK'sı (DemircanTV Dev) konur: GitHub her derlemede yeni bir deneme anahtarı ürettiği için her sürümde önce eskisini silmek gerekir.
+- `v1.0.0` gibi bir etiket atınca: imzalı APK kendi sürüm sayfasına konur. Otomatik güncelleme buradan okuyacak.
 
 ### İmza anahtarı (bir kez)
 

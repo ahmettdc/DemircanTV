@@ -10,55 +10,106 @@ on:
 permissions:
   contents: write
 
+# Two pushes in a row must not overwrite the fixed link out of order.
+concurrency:
+  group: derleme-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Testler ve debug APK
-        run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
+        run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug -PversionName="0.1.${{ github.run_number }}" -PversionCode="${{ github.run_number }}"
 
       - name: Test ekran görüntüleri
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ekran-goruntuleri
           path: app/build/screenshots/*.png
           if-no-files-found: ignore
 
       - name: Debug APK'yı sakla
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: DemircanTV-debug
           path: app/build/outputs/apk/debug/*.apk
 
-      # v1.4 gibi bir etiket atınca: imzalı APK derlenir ve GitHub Releases'e konur.
-      # Uygulamanın otomatik güncellemesi buradan okur.
-      - name: İmzalı sürüm
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: İmza anahtarı
+        id: key
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "DEMIRCANTV_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::İmza anahtarı eklenmemiş (KEYSTORE_BASE64). Sabit bağlantıya deneme APK'sı kondu; her yeni sürümde önce eskisini silmek gerekir. Adımlar README'de."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # main'e her gönderimde APK aynı bağlantıya konur:
+      # https://github.com/<repo>/releases/download/son-surum/DemircanTV.apk
+      - name: Sabit bağlantı (son-surum)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
           DEMIRCANTV_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           DEMIRCANTV_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           DEMIRCANTV_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "KEYSTORE_BASE64 gizli değeri yok: imzasız APK güncellenemez, sürüm yapılmadı." >&2
+          VERSION="0.1.${{ github.run_number }}"
+          if [ "${{ steps.key.outputs.signed }}" = "true" ]; then
+            ./gradlew :app:assembleRelease -PversionName="$VERSION" -PversionCode="${{ github.run_number }}"
+            cp app/build/outputs/apk/release/app-release.apk DemircanTV.apk
+            KIND="İmzalı sürüm: her yeni sürüm eskisinin üzerine kurulur, ayarlar korunur."
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk DemircanTV.apk
+            KIND="Deneme sürümü (DemircanTV Dev): imza anahtarı henüz eklenmedi, her yeni sürümde önce eskisini silmek gerekir."
+          fi
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/son-surum/DemircanTV.apk"
+          printf '%s\n\n%s\n\nDoğrudan indirme: %s\n' \
+            "main dalındaki son derleme · sürüm $VERSION · commit ${GITHUB_SHA::7}" "$KIND" "$URL" > notes.md
+          if gh release view son-surum > /dev/null 2>&1; then
+            git tag -f son-surum "$GITHUB_SHA"
+            git push -f origin refs/tags/son-surum
+            gh release edit son-surum --title "Son sürüm $VERSION" --notes-file notes.md --prerelease
+          else
+            gh release create son-surum --target "$GITHUB_SHA" --title "Son sürüm $VERSION" --notes-file notes.md --prerelease
+          fi
+          gh release upload son-surum DemircanTV.apk --clobber
+          echo "::notice::APK hazır: $URL"
+
+      # v1.4 gibi bir etiket atınca: imzalı APK kendi sürüm sayfasına konur.
+      - name: Etiketli sürüm
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          DEMIRCANTV_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          DEMIRCANTV_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          DEMIRCANTV_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ steps.key.outputs.signed }}" != "true" ]; then
+            echo "::error::İmza anahtarı yok: etiketli sürüm imzasız yapılamaz. Adımlar README'de."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          export DEMIRCANTV_KEYSTORE="$RUNNER_TEMP/release.jks"
           VERSION="${GITHUB_REF_NAME#v}"
           ./gradlew :app:assembleRelease -PversionName="$VERSION" -PversionCode="${{ github.run_number }}"
           cp app/build/outputs/apk/release/app-release.apk "DemircanTV-$GITHUB_REF_NAME.apk"
           gh release create "$GITHUB_REF_NAME" "DemircanTV-$GITHUB_REF_NAME.apk" --title "DemircanTV $GITHUB_REF_NAME" --generate-notes
-          rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Anahtarı sil
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"

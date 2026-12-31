@@ -2,6 +2,8 @@ package com.demircantv.app.player
 
 import android.content.Context
 import androidx.annotation.OptIn
+import android.os.SystemClock
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -10,6 +12,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.demircantv.core.merge.Source
 import com.demircantv.core.util.CookieChallenge
@@ -21,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -101,6 +107,14 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     private var index = 0
     private var attempt = Attempt(null, userAgent)
     private val failures = ArrayList<Failure>()
+
+    // What the current attempt received, to explain a live stream that stops without an error.
+    private var loadedBytes = 0L
+    private var lastType: String? = null
+    private var playingSince = 0L
+    private var firstFrame = false
+    private var reconnects = 0
+    private var stallJob: Job? = null
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     init {
@@ -108,14 +122,39 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     _ui.update { it.copy(buffering = playbackState == Player.STATE_BUFFERING) }
+                    stallJob?.cancel()
+                    when (playbackState) {
+                        Player.STATE_BUFFERING -> watchStall()
+                        Player.STATE_ENDED -> if (_ui.value.isLive && sources.isNotEmpty()) liveEnded()
+                        else -> Unit
+                    }
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     _ui.update { it.copy(playing = isPlaying) }
+                    if (isPlaying && playingSince == 0L) playingSince = SystemClock.elapsedRealtime()
+                }
+
+                override fun onRenderedFirstFrame() {
+                    firstFrame = true
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
                     handleError(error)
+                }
+            },
+        )
+        player.addAnalyticsListener(
+            object : AnalyticsListener {
+                override fun onLoadCompleted(
+                    eventTime: AnalyticsListener.EventTime,
+                    loadEventInfo: LoadEventInfo,
+                    mediaLoadData: MediaLoadData,
+                ) {
+                    loadedBytes += loadEventInfo.bytesLoaded
+                    loadEventInfo.responseHeaders.entries
+                        .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+                        ?.value?.firstOrNull()?.let { lastType = it }
                 }
             },
         )
@@ -149,6 +188,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
 
     fun stop() {
         probeJob?.cancel()
+        stallJob?.cancel()
         player.stop()
         player.clearMediaItems()
         sources = emptyList()
@@ -162,6 +202,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
 
     private fun startSource(i: Int) {
         probeJob?.cancel()
+        reconnects = 0
         index = i
         val source = sources[i]
         val path = source.url.substringBefore('?').lowercase()
@@ -196,6 +237,10 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             giveUp("Bu yayın türü desteklenmiyor")
             return
         }
+        loadedBytes = 0
+        lastType = null
+        playingSince = 0
+        firstFrame = false
         player.setMediaSource(mediaSource)
         player.prepare()
         player.playWhenReady = true
@@ -213,6 +258,42 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         }
         if (sources.isEmpty()) return
         if (error.errorCode in UNREADABLE && !attempt.probed) diagnose(error) else giveUp(reason(error))
+    }
+
+    /**
+     * A live stream "ended". Over HTTP that means the provider closed the connection: after a while
+     * of watching it is a drop (reconnect); straight away it means this address does not really
+     * stream, so say what came and try the next one.
+     */
+    private fun liveEnded() {
+        val played = if (playingSince == 0L) 0L else SystemClock.elapsedRealtime() - playingSince
+        if (played > RECONNECT_RESET_MS) reconnects = 0
+        if (played >= MIN_REAL_PLAY_MS && reconnects < MAX_RECONNECTS) {
+            reconnects++
+            load()
+            return
+        }
+        val type = lastType?.substringBefore(';')?.trim()?.ifEmpty { null } ?: "türü yok"
+        val size = if (loadedBytes < 1024) "$loadedBytes bayt" else "${loadedBytes / 1024} KB"
+        val noVideo = loadedBytes > 0 && !player.currentTracks.containsType(C.TRACK_TYPE_VIDEO)
+        giveUp(
+            when {
+                loadedBytes == 0L && played == 0L -> "Yayın boş geldi ($type)"
+                !firstFrame -> "Görüntü gelmeden bitti: $size geldi ($type)" + if (noVideo) ", görüntü izi yok" else ""
+                else -> "Yayın ${played / 1000} sn sonra kesildi ($size, $type)"
+            },
+        )
+    }
+
+    /** Buffering that never ends looks like a black screen: give up on the address after a while. */
+    private fun watchStall() {
+        stallJob = scope.launch {
+            delay(STALL_MS)
+            if (player.playbackState == Player.STATE_BUFFERING && sources.isNotEmpty()) {
+                val size = if (loadedBytes < 1024) "$loadedBytes bayt" else "${loadedBytes / 1024} KB"
+                giveUp("${STALL_MS / 1000} sn boyunca yayın verisi gelmedi ($size)")
+            }
+        }
     }
 
     /** Media3 could not read the source: look at what the address sends back, then retry or give up. */
@@ -392,6 +473,10 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         /** Many providers only serve players they know; VLC is the one almost all of them accept. */
         const val VLC_USER_AGENT = "VLC/3.0.21 LibVLC/3.0.21"
         const val PROBE_BYTES = 4096L
+        const val STALL_MS = 25_000L
+        const val MIN_REAL_PLAY_MS = 20_000L
+        const val RECONNECT_RESET_MS = 120_000L
+        const val MAX_RECONNECTS = 5
         val DRM_ERRORS = 6000..6999
         val UNREADABLE = setOf(
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,

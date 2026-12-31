@@ -38,8 +38,10 @@ class CookieGateInterceptor(private val jar: CookieJar) : Interceptor {
         val request = chain.request()
         var response = chain.proceed(request)
         repeat(MAX_TRIES) {
-            val cookies = challengeCookies(response, request.url) ?: return response
-            jar.saveFromResponse(request.url, cookies)
+            // The page may come from the server a redirect led to: the cookie belongs to that host.
+            val from = response.request.url
+            val cookies = challengeCookies(response, from) ?: return response
+            jar.saveFromResponse(from, cookies)
             response.close()
             response = chain.proceed(request)
         }

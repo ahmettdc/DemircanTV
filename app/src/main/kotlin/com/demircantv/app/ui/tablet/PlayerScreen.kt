@@ -1,6 +1,7 @@
 package com.demircantv.app.ui.tablet
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,7 +52,18 @@ fun PlayerScreen(vm: MainViewModel) {
                 Text(ui.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val source = if (ui.sourceCount > 1) "${ui.sourceLabel} · ${ui.sourceCount} kaynak" else ui.sourceLabel
                 if (source.isNotBlank()) Text(source, color = Dtv.TextSoft, fontSize = 14.sp)
-                ui.status?.let { Text("Yükleniyor · $it", color = Dtv.Muted, fontSize = 13.sp) }
+                ui.status?.let { status ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Yükleniyor · $status", color = Dtv.Muted, fontSize = 13.sp)
+                        Text(
+                            "Bağlantı testi",
+                            color = Dtv.Accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.startTest() }.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
             if (ui.isLive) LiveBadge()
             Spacer(Modifier.weight(1f))
@@ -102,5 +114,6 @@ private fun ErrorCard(vm: MainViewModel, message: String, ui: com.demircantv.app
             if (ui.isLive) OutlinedButton(onClick = { vm.zap(1) }) { Text("Sonraki kanal") }
             OutlinedButton(onClick = vm::back) { Text(if (ui.isLive) "Kanal listesi" else "Geri") }
         }
+        OutlinedButton(onClick = vm::startTest) { Text("Bağlantı testi: ne oluyor?") }
     }
 }

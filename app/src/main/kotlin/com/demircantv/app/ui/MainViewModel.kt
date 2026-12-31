@@ -9,16 +9,21 @@ import androidx.lifecycle.viewModelScope
 import com.demircantv.app.DemircanApp
 import com.demircantv.app.data.ImportState
 import com.demircantv.app.data.PlaylistConfig
+import com.demircantv.app.player.ConnectionTest
 import com.demircantv.app.player.PlayerController
 import com.demircantv.core.library.Episode
 import com.demircantv.core.library.Library
 import com.demircantv.core.library.Movie
 import com.demircantv.core.library.Series
 import com.demircantv.core.merge.Channel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed interface Screen {
@@ -39,6 +44,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = container.playlists
 
     val player = PlayerController(app, container.http, container.userAgent)
+
+    /** The connection test's report while it is open; null when closed. */
+    data class TestReport(val lines: List<String>, val running: Boolean)
+
+    private val _test = MutableStateFlow<TestReport?>(null)
+    val test: StateFlow<TestReport?> = _test.asStateFlow()
+    private var testJob: Job? = null
+
+    /** Stops the channel (freeing its connection) and tests its current source from this device. */
+    fun startTest() {
+        val url = player.currentSourceUrl() ?: return
+        val title = player.ui.value.title
+        player.halt()
+        testJob?.cancel()
+        _test.value = TestReport(emptyList(), running = true)
+        testJob = viewModelScope.launch {
+            try {
+                ConnectionTest(container.userAgent).run(url, title) { line ->
+                    _test.update { it?.copy(lines = it.lines + line) }
+                }
+            } finally {
+                _test.update { it?.copy(running = false) }
+            }
+        }
+    }
+
+    fun closeTest() {
+        testJob?.cancel()
+        _test.value = null
+    }
 
     val library: StateFlow<Library?> = repo.library
     val importState: StateFlow<ImportState> = repo.importState

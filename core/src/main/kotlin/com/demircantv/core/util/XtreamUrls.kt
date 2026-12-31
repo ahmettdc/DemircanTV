@@ -29,13 +29,24 @@ object XtreamUrls {
     fun mask(text: String, url: String): String =
         secrets(url).fold(text) { acc, secret -> acc.replace(secret, "•••") }
 
-    /** Other addresses for the same live channel, with their stream type. Empty for anything else. */
-    fun alternates(url: String): List<Pair<String, Kind>> {
-        val m = LIVE.matchEntire(url) ?: SHORT.matchEntire(url)?.takeIf { it.groupValues[2].lowercase() != "live" } ?: return emptyList()
+    /** A live channel address split up. base is scheme://host[:port]. */
+    data class Parts(val base: String, val user: String, val pass: String, val id: String)
+
+    fun parse(url: String): Parts? {
+        val m = LIVE.matchEntire(url) ?: SHORT.matchEntire(url)?.takeIf { it.groupValues[2].lowercase() != "live" } ?: return null
         val (base, user, pass, id) = m.destructured
-        return listOf(
-            "$base/live/$user/$pass/$id.ts" to Kind.MPEG_TS,
-            "$base/live/$user/$pass/$id.m3u8" to Kind.HLS,
-        ).filter { it.first != url }
+        return Parts(base, user, pass, id)
+    }
+
+    /**
+     * Other addresses for the same live channel, with their stream type. Empty for anything else.
+     * On stock panels the short form and /live/…/id.ts are the same stream, so only HLS is offered
+     * for those, and TS for the HLS address.
+     */
+    fun alternates(url: String): List<Pair<String, Kind>> {
+        val p = parse(url) ?: return emptyList()
+        val hls = "${p.base}/live/${p.user}/${p.pass}/${p.id}.m3u8"
+        return if (url == hls) listOf("${p.base}/live/${p.user}/${p.pass}/${p.id}.ts" to Kind.MPEG_TS)
+        else listOf(hls to Kind.HLS)
     }
 }

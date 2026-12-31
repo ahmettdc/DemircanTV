@@ -8,18 +8,11 @@ import kotlin.test.assertEquals
 class XtreamUrlsTest {
 
     @Test
-    fun shortFormGetsTheFullForms() {
+    fun shortAndTsFormsGetHls() {
         assertEquals(
-            listOf(
-                "http://host.example:8080/live/u/p/333.ts" to Kind.MPEG_TS,
-                "http://host.example:8080/live/u/p/333.m3u8" to Kind.HLS,
-            ),
+            listOf("http://host.example:8080/live/u/p/333.m3u8" to Kind.HLS),
             XtreamUrls.alternates("http://host.example:8080/u/p/333"),
         )
-    }
-
-    @Test
-    fun fullFormGetsTheOtherOne() {
         assertEquals(
             listOf("http://h:80/live/u/p/7.m3u8" to Kind.HLS),
             XtreamUrls.alternates("http://h:80/live/u/p/7.ts"),
@@ -28,6 +21,12 @@ class XtreamUrlsTest {
             listOf("http://h/live/u/p/7.ts" to Kind.MPEG_TS),
             XtreamUrls.alternates("http://h/live/u/p/7.m3u8"),
         )
+    }
+
+    @Test
+    fun splitsTheAddress() {
+        assertEquals(XtreamUrls.Parts("http://h.example:8080", "u", "p", "333"), XtreamUrls.parse("http://h.example:8080/u/p/333"))
+        assertEquals(XtreamUrls.Parts("https://h", "u", "p", "7"), XtreamUrls.parse("https://h/live/u/p/7.ts"))
     }
 
     @Test

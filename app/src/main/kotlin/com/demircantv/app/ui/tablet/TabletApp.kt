@@ -28,4 +28,5 @@ fun TabletApp(vm: MainViewModel) {
             is Screen.SeriesDetail -> SeriesScreen(vm, screen.seriesId)
         }
     }
+    TestDialog(vm)
 }

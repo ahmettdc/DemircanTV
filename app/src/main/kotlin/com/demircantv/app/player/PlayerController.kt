@@ -12,6 +12,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TeeDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -20,6 +21,8 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.demircantv.core.merge.Source
 import com.demircantv.core.util.CookieChallenge
 import com.demircantv.core.util.StreamSniffer
@@ -36,27 +39,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okio.Buffer
-import okio.BufferedSource
-import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * One ExoPlayer for the whole app. Plays a channel's sources in order: when one fails it moves
  * to the next (FHD → HD → SD); when all fail it reports what each one said.
  *
- * When Media3 cannot read a source, the address is looked at before giving up on it: many lists
- * hide HLS or DASH behind addresses without an extension, some send an HTML page that redirects,
- * and some providers send a page instead of video to players they do not know. Those cases are
- * retried as HLS/DASH, at the redirect target, or once with VLC's identity.
+ * When Media3 cannot read a source, the first bytes it received are looked at (no extra request:
+ * providers count connections and some firewalls punish bursts): HLS or DASH behind an address
+ * without an extension is retried as such, an HTML redirect is followed, anything else is
+ * reported. Attempts are spaced out for the same reason.
  *
  * Frame rate: Media3 already tells the display the video's frame rate (seamless switches only).
  * The full 50 Hz switch for the TV comes in stage 2 (canvas screen 30).
@@ -96,19 +93,23 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         val reasons: List<String> = emptyList(),
     )
 
-    private class Probe(val kind: Kind?, val code: Int?, val reason: String?, val redirect: String? = null) {
-        val playable: Boolean get() = kind == Kind.HLS || kind == Kind.DASH || kind == Kind.MPEG_TS
-        val refused: Boolean get() = kind == Kind.PAGE || kind == Kind.EMPTY || (code != null && code in 400..499)
-    }
-
     val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext).build()
 
     private val _ui = MutableStateFlow(Ui())
     val ui: StateFlow<Ui> = _ui.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val probeClient = http.newBuilder().callTimeout(10, TimeUnit.SECONDS).build()
+    /** The next attempt, waiting out the gap between two attempts. */
     private var probeJob: Job? = null
+    private val head = HeadRecorder()
+
+    /** Media3 retries a failed load at once and up to 6 times; space retries out instead. */
+    private val loadErrors = object : DefaultLoadErrorHandlingPolicy(3) {
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val delay = super.getRetryDelayMsFor(loadErrorInfo)
+            return if (delay == C.TIME_UNSET) delay else maxOf(delay, RETRY_GAP_MS)
+        }
+    }
 
     private var sources: List<Source> = emptyList()
     private var index = 0
@@ -200,6 +201,17 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         _ui.value = Ui()
     }
 
+    /** The address of the source being tried, for the connection test. */
+    fun currentSourceUrl(): String? = sources.getOrNull(index)?.url
+
+    /** Stops loading but keeps the channel, so its connection is free for a test and Retry still works. */
+    fun halt() {
+        probeJob?.cancel()
+        watchJob?.cancel()
+        player.stop()
+        _ui.update { it.copy(buffering = false, status = null) }
+    }
+
     fun release() {
         scope.cancel()
         player.release()
@@ -222,8 +234,10 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
 
     private fun load() {
         val source = sources[index]
-        val dataSource = OkHttpDataSource.Factory(http).setUserAgent(attempt.userAgent).setTransferListener(transfer)
-        source.referrer?.let { dataSource.setDefaultRequestProperties(mapOf("Referer" to it)) }
+        val http = OkHttpDataSource.Factory(http).setUserAgent(attempt.userAgent).setTransferListener(transfer)
+        source.referrer?.let { http.setDefaultRequestProperties(mapOf("Referer" to it)) }
+        // Keeps the first bytes of the player's own connection, to explain a failure without asking again.
+        val dataSource = DataSource.Factory { TeeDataSource(http.createDataSource(), head) }
         val item = MediaItem.Builder()
             .setUri(attempt.url ?: source.url)
             .apply {
@@ -239,9 +253,12 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             if (attempt.format == Kind.HLS) {
                 HlsMediaSource.Factory(dataSource)
                     .setExtractorFactory(DefaultHlsExtractorFactory(TS_FLAGS, true))
+                    .setLoadErrorHandlingPolicy(loadErrors)
                     .createMediaSource(item)
             } else {
-                DefaultMediaSourceFactory(dataSource, DefaultExtractorsFactory().setTsExtractorFlags(TS_FLAGS)).createMediaSource(item)
+                DefaultMediaSourceFactory(dataSource, DefaultExtractorsFactory().setTsExtractorFlags(TS_FLAGS))
+                    .setLoadErrorHandlingPolicy(loadErrors)
+                    .createMediaSource(item)
             }
         } catch (_: IllegalStateException) {
             // e.g. rtsp:// or Smooth Streaming: Media3 has no player for it in this app.
@@ -249,6 +266,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             return
         }
         loadedBytes.set(0)
+        head.reset()
         lastType = null
         playingSince = 0
         firstFrame = false
@@ -256,9 +274,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         player.prepare()
         player.playWhenReady = true
         watch()
-        val label = labelOf(index) +
-            (attempt.url?.let { " · " + addressLabel() } ?: "") +
-            (if (attempt.userAgent == VLC_USER_AGENT) " · VLC kimliği" else "")
+        val label = labelOf(index) + (attempt.url?.let { " · " + addressLabel() } ?: "")
         _ui.update { it.copy(sourceIndex = index, sourceLabel = label, error = null, status = null) }
     }
 
@@ -282,7 +298,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         if (played > RECONNECT_RESET_MS) reconnects = 0
         if (played >= MIN_REAL_PLAY_MS && reconnects < MAX_RECONNECTS) {
             reconnects++
-            load()
+            later { load() }
             return
         }
         val bytes = loadedBytes.get()
@@ -346,62 +362,33 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         }
     }
 
-    /** Media3 could not read the source: look at what the address sends back, then retry or give up. */
+    /**
+     * Media3 could not read the source: look at the first bytes its own connection received, then
+     * retry in the right format, follow an HTML redirect, or give up saying what came.
+     */
     private fun diagnose(error: PlaybackException) {
-        val source = sources[index]
         val tried = attempt
-        val address = tried.url ?: source.url
         attempt = tried.copy(probed = true)
-        _ui.update { it.copy(buffering = true) }
-        probeJob?.cancel()
-        probeJob = scope.launch {
-            val (first, target) = follow(address, source.referrer, tried.userAgent)
-            when {
-                // It is HLS, DASH or TS after all, or the page sent us to the real stream.
-                first.playable && (target != address || (first.kind != tried.format && !(first.kind == Kind.MPEG_TS && tried.format == null))) -> {
-                    attempt = attempt.copy(format = first.kind, url = target.takeIf { it != source.url })
-                    load()
-                }
-                // Could not look (network): try HLS blindly once.
-                first.kind == null && first.code == null && tried.format != Kind.HLS -> {
-                    attempt = attempt.copy(format = Kind.HLS)
-                    load()
-                }
-                // A page, an empty answer or a refusal often means the provider does not know this app.
-                first.refused && source.userAgent == null && tried.userAgent != VLC_USER_AGENT -> {
-                    val (second, secondTarget) = follow(address, source.referrer, VLC_USER_AGENT)
-                    if (second.playable) {
-                        attempt = attempt.copy(format = second.kind, userAgent = VLC_USER_AGENT, url = secondTarget.takeIf { it != source.url })
-                        load()
-                    } else {
-                        val firstReason = first.reason ?: reason(error)
-                        val secondReason = second.reason
-                        giveUp(
-                            if (secondReason == null || secondReason == firstReason) "$firstReason · VLC kimliğiyle de aynı"
-                            else "$firstReason · VLC ile: $secondReason",
-                        )
-                    }
-                }
-                else -> giveUp(first.reason ?: reason(error))
+        val bytes = head.bytes()
+        if (bytes.isEmpty()) {
+            giveUp(reason(error))
+            return
+        }
+        val type = lastType
+        val kind = StreamSniffer.sniff(bytes, type)
+        val redirect = if (kind == Kind.PAGE) StreamSniffer.redirect(bytes) else null
+        val target = redirect?.let { (tried.url ?: sources[index].url).toHttpUrlOrNull()?.resolve(it)?.toString() }
+        when {
+            (kind == Kind.HLS || kind == Kind.DASH) && kind != tried.format -> {
+                attempt = attempt.copy(format = kind)
+                later { load() }
             }
+            target != null -> {
+                attempt = attempt.copy(format = null, url = target)
+                later { load() }
+            }
+            else -> giveUp(describe(kind, bytes, type))
         }
-    }
-
-    /** Probes the address and follows up to two HTML redirects. Returns the last answer and its address. */
-    private suspend fun follow(url: String, referrer: String?, agent: String): Pair<Probe, String> {
-        var address = url
-        var result = probe(address, referrer, agent)
-        var hops = 0
-        while (result.redirect != null && hops < 2) {
-            address = result.redirect
-            result = probe(address, referrer, agent)
-            hops++
-        }
-        if (hops > 0 && !result.playable) {
-            val host = address.toHttpUrlOrNull()?.host ?: "başka adres"
-            result = Probe(result.kind, result.code, "${result.reason ?: "Açılmadı"} (yönlendirme: $host)")
-        }
-        return result to address
     }
 
     /** This address did not work: try the channel's other Xtream address, or move on to the next source. */
@@ -417,7 +404,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
                 alternates = attempt.alternates.drop(1),
                 reasons = said,
             )
-            load()
+            later { load() }
         } else {
             fail(if (said.size == 1) reason else said.joinToString(" | "))
         }
@@ -437,46 +424,27 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         val safe = listOfNotNull(sources[index].url, attempt.url).fold(reason) { text, url -> XtreamUrls.mask(text, url) }
         failures += Failure(clock.format(Date()), labelOf(index), safe)
         if (index + 1 < sources.size) {
-            startSource(index + 1)
+            val next = index + 1
+            later { startSource(next) }
         } else {
             val message = if (sources.size > 1) "${sources.size} kaynağın hiçbiri açılmadı." else "Yayın açılamadı."
             _ui.update { it.copy(error = message, failures = failures.toList(), buffering = false) }
         }
     }
 
-    /** Reads the first few KB of the address. Never logs or shows the address: it carries the account. */
-    private suspend fun probe(url: String, referrer: String?, agent: String): Probe = withContext(Dispatchers.IO) {
-        try {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", agent)
-                .apply { referrer?.let { header("Referer", it) } }
-                .build()
-            probeClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use Probe(null, response.code, "HTTP ${response.code}")
-                val head = readHead(response.body.source(), PROBE_BYTES)
-                val type = response.header("Content-Type")
-                val kind = StreamSniffer.sniff(head, type)
-                val redirect = if (kind == Kind.PAGE) {
-                    StreamSniffer.redirect(head)?.let { response.request.url.resolve(it)?.toString() }
-                } else {
-                    null
-                }
-                Probe(kind, response.code, describe(kind, head, type), redirect)
-            }
-        } catch (_: IOException) {
-            Probe(null, null, null)
-        } catch (_: IllegalArgumentException) {
-            Probe(null, null, null)
+    /**
+     * Runs [next] after a short gap, with the player stopped: the provider gets time to count the
+     * closed connection as closed, and its firewall does not see a burst of requests.
+     */
+    private fun later(next: () -> Unit) {
+        probeJob?.cancel()
+        watchJob?.cancel()
+        player.stop() // reports "idle" at once: show the wait after that
+        _ui.update { it.copy(buffering = true, status = "Sıradaki deneme ${ATTEMPT_GAP_MS / 1000} sn sonra") }
+        probeJob = scope.launch {
+            delay(ATTEMPT_GAP_MS)
+            next()
         }
-    }
-
-    private fun readHead(source: BufferedSource, max: Long): ByteArray {
-        val buffer = Buffer()
-        while (buffer.size < max) {
-            if (source.read(buffer, max - buffer.size) == -1L) break
-        }
-        return buffer.readByteArray()
     }
 
     private fun describe(kind: Kind, head: ByteArray, type: String?): String {
@@ -520,10 +488,9 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     }
 
     private companion object {
-        /** Many providers only serve players they know; VLC is the one almost all of them accept. */
-        const val VLC_USER_AGENT = "VLC/3.0.21 LibVLC/3.0.21"
-        const val PROBE_BYTES = 4096L
         const val STALL_MS = 25_000L
+        const val ATTEMPT_GAP_MS = 3_000L
+        const val RETRY_GAP_MS = 3_000L
         /** Broadcast streams often lack IDR frames and access unit delimiters: without these, Media3 waits forever. */
         const val TS_FLAGS = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
             DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS

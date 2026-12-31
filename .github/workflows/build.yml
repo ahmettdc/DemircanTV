@@ -60,10 +60,10 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # main'e her gönderimde APK aynı bağlantıya konur:
+      # main'e her gönderimde (ya da Actions > Run workflow ile) APK aynı bağlantıya konur:
       # https://github.com/<repo>/releases/download/son-surum/DemircanTV.apk
       - name: Sabit bağlantı (son-surum)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           DEMIRCANTV_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           DEMIRCANTV_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}

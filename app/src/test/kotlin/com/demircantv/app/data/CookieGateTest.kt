@@ -46,6 +46,17 @@ class CookieGateTest {
     }
 
     @Test
+    fun stopsAtTheBlockNotice() {
+        val blocking = OkHttpClient.Builder().addNetworkInterceptor(AccessBlockInterceptor()).build()
+        server.enqueue(MockResponse.Builder().code(307).addHeader("Location", "http://aidiyet.esb.org.tr/").build())
+        val error = runCatching {
+            blocking.newCall(Request.Builder().url(server.url("/u/p/1")).build()).execute().close()
+        }.exceptionOrNull()
+        assertEquals("aidiyet.esb.org.tr", (error as AccessBlockedException).noticeHost)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun leavesOrdinaryAnswersAlone() {
         server.enqueue(MockResponse.Builder().addHeader("Content-Type", "text/html").body("<html><title>Hata</title></html>").build())
         assertEquals("<html><title>Hata</title></html>", get("/x"))

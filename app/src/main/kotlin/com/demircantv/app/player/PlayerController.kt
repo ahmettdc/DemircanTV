@@ -23,6 +23,7 @@ import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import com.demircantv.app.data.AccessBlockedException
 import com.demircantv.core.merge.Source
 import com.demircantv.core.util.CookieChallenge
 import com.demircantv.core.util.StreamSniffer
@@ -115,6 +116,8 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     private var index = 0
     private var attempt = Attempt(null, userAgent)
     private val failures = ArrayList<Failure>()
+    /** Servers the network blocks in this session (see AccessBlock): their sources are not tried. */
+    private val blockedHosts = HashSet<String>()
 
     // What the current attempt received, to explain a live stream that stops or stalls without an error.
     // Written on Media3's loading thread.
@@ -285,6 +288,13 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             return
         }
         if (sources.isEmpty()) return
+        blocked(error)?.let { block ->
+            // The network blocks this server: its other addresses and same-server sources are blocked too.
+            (attempt.url ?: sources[index].url).toHttpUrlOrNull()?.host?.let { blockedHosts += it }
+            attempt = attempt.copy(alternates = emptyList())
+            giveUp(block.message ?: "Erişim engeli")
+            return
+        }
         if (error.errorCode in UNREADABLE && !attempt.probed) diagnose(error) else giveUp(reason(error))
     }
 
@@ -423,9 +433,14 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         // A provider's page may repeat the account as plain words: hide it before it is shown.
         val safe = listOfNotNull(sources[index].url, attempt.url).fold(reason) { text, url -> XtreamUrls.mask(text, url) }
         failures += Failure(clock.format(Date()), labelOf(index), safe)
-        if (index + 1 < sources.size) {
-            val next = index + 1
-            later { startSource(next) }
+        var next = index + 1
+        while (next < sources.size && sources[next].url.toHttpUrlOrNull()?.host in blockedHosts) {
+            failures += Failure(clock.format(Date()), labelOf(next), "Aynı sunucu, erişim engeli")
+            next++
+        }
+        if (next < sources.size) {
+            val start = next
+            later { startSource(start) }
         } else {
             val message = if (sources.size > 1) "${sources.size} kaynağın hiçbiri açılmadı." else "Yayın açılamadı."
             _ui.update { it.copy(error = message, failures = failures.toList(), buffering = false) }
@@ -467,6 +482,15 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     }
 
     private fun labelOf(i: Int): String = sources[i].label.ifEmpty { "Kaynak ${i + 1}" }
+
+    private fun blocked(e: Throwable): AccessBlockedException? {
+        var cause: Throwable? = e
+        while (cause != null) {
+            if (cause is AccessBlockedException) return cause
+            cause = cause.cause
+        }
+        return null
+    }
 
     /** A short reason without the address: addresses carry the provider account. */
     private fun reason(e: PlaybackException): String {

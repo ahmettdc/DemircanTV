@@ -1,11 +1,13 @@
 package com.demircantv.app.data
 
+import com.demircantv.core.util.AccessBlock
 import com.demircantv.core.util.CookieChallenge
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Response
+import java.io.IOException
 
 /** Keeps cookies in memory while the app runs, like a browser tab would. Never written to disk. */
 class MemoryCookieJar : CookieJar {
@@ -70,5 +72,25 @@ class CookieGateInterceptor(private val jar: CookieJar) : Interceptor {
         const val MAX_PAGE = 64L * 1024
         /** The page asks for a one-second cookie; keeping it a while saves a round trip per segment. */
         const val KEEP_MS = 10 * 60 * 1000L
+    }
+}
+
+/** The network redirected the request to an access-block notice (see [AccessBlock]). */
+class AccessBlockedException(val noticeHost: String) : IOException(AccessBlock.message(noticeHost))
+
+/**
+ * Stops at the redirect to an access-block notice instead of following it: the notice server often
+ * does not answer players (the request then hangs for seconds and ends in a 504 that explains nothing).
+ */
+class AccessBlockInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val response = chain.proceed(request)
+        val target = response.header("Location")?.let { request.url.resolve(it)?.host }
+        if (response.isRedirect && AccessBlock.isNotice(target)) {
+            response.close()
+            throw AccessBlockedException(target!!)
+        }
+        return response
     }
 }

@@ -4,6 +4,7 @@ import android.os.Build
 import com.demircantv.app.BuildConfig
 import com.demircantv.app.data.CookieGateInterceptor
 import com.demircantv.app.data.MemoryCookieJar
+import com.demircantv.core.util.AccessBlock
 import com.demircantv.core.util.CookieChallenge
 import com.demircantv.core.util.Redact
 import com.demircantv.core.util.StreamSniffer
@@ -94,6 +95,7 @@ class ConnectionTest(private val appAgent: String) {
             account(parts, "7) Hesap (test sonunda)", ::say)
         }
         say("")
+        recorder.blockNotice?.let { say("Sonuç: ${AccessBlock.message(it)}") }
         say("Bitti.")
     }
 
@@ -246,6 +248,7 @@ class ConnectionTest(private val appAgent: String) {
     /** Writes one line per exchange on the wire: code, type, length, redirect, cookies, server, time. */
     private class Recorder : Interceptor {
         private val lines = Collections.synchronizedList(mutableListOf<String>())
+        @Volatile var blockNotice: String? = null
 
         fun take(): List<String> = synchronized(lines) { lines.toList().also { lines.clear() } }
 
@@ -255,7 +258,9 @@ class ConnectionTest(private val appAgent: String) {
             val response = chain.proceed(request)
             val type = response.header("Content-Type")?.substringBefore(';')?.trim() ?: "türü yok"
             val length = response.header("Content-Length")?.let { "$it bayt" } ?: "uzunluk yok"
-            val moved = response.header("Location")?.let { " → ${request.url.resolve(it)?.host ?: "?"}" } ?: ""
+            val target = response.header("Location")?.let { request.url.resolve(it)?.host }
+            if (AccessBlock.isNotice(target)) blockNotice = target
+            val moved = response.header("Location")?.let { " → ${target ?: "?"}" + if (AccessBlock.isNotice(target)) " (erişim engeli bildirimi)" else "" } ?: ""
             val cookies = response.headers("Set-Cookie").map { it.substringBefore('=') }
                 .takeIf { it.isNotEmpty() }?.let { " · çerez yazdı: ${it.joinToString()}" } ?: ""
             val sent = if (request.header("Cookie") != null) " · çerezle istendi" else ""

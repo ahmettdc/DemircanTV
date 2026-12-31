@@ -12,6 +12,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.demircantv.core.merge.Source
+import com.demircantv.core.util.CookieChallenge
 import com.demircantv.core.util.StreamSniffer
 import com.demircantv.core.util.StreamSniffer.Kind
 import com.demircantv.core.util.XtreamUrls
@@ -350,7 +351,10 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     private fun describe(kind: Kind, head: ByteArray, type: String?): String {
         val mime = type?.substringBefore(';')?.trim()?.ifEmpty { null } ?: "türü yok"
         return when (kind) {
-            Kind.PAGE -> {
+            Kind.PAGE -> if (CookieChallenge.looksLike(head)) {
+                // The cookie gate could not pass it: show the script so the next fix can be exact.
+                "Sağlayıcının tarayıcı kontrolü geçilemedi: ${StreamSniffer.rawStart(head, 240) ?: StreamSniffer.hex(head)}"
+            } else {
                 val text = StreamSniffer.title(head) ?: StreamSniffer.snippet(head)
                 if (text != null) "Yayın yerine sayfa geldi: “$text”"
                 else "Yayın yerine sayfa geldi ($mime): ${StreamSniffer.rawStart(head) ?: StreamSniffer.hex(head)}"

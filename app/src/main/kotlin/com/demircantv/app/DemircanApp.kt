@@ -1,6 +1,8 @@
 package com.demircantv.app
 
 import android.app.Application
+import com.demircantv.app.data.CookieGateInterceptor
+import com.demircantv.app.data.MemoryCookieJar
 import com.demircantv.app.data.PlaylistRepository
 import com.demircantv.app.data.SettingsStore
 import okhttp3.OkHttpClient
@@ -14,7 +16,11 @@ class DemircanApp : Application() {
 class AppContainer(app: Application) {
     val userAgent: String = "DemircanTV/${BuildConfig.VERSION_NAME}"
 
+    private val cookies = MemoryCookieJar()
+
     val http: OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(cookies)
+        .addInterceptor(CookieGateInterceptor(cookies))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)

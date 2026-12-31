@@ -1,5 +1,6 @@
 package com.demircantv.app.ui.tablet
 
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,8 +51,7 @@ fun PlayerScreen(vm: MainViewModel) {
             RoundIcon(R.drawable.ic_back, "Geri") { vm.back() }
             Column(Modifier.weight(1f, fill = false)) {
                 Text(ui.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val source = if (ui.sourceCount > 1) "${ui.sourceLabel} · ${ui.sourceCount} kaynak" else ui.sourceLabel
-                if (source.isNotBlank()) Text(source, color = Dtv.TextSoft, fontSize = 14.sp)
+                SourceChip(vm, Dtv.TextSoft, 14)
                 ui.status?.let { status ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Yükleniyor · $status", color = Dtv.Muted, fontSize = 13.sp)
@@ -106,11 +106,12 @@ private fun ErrorCard(vm: MainViewModel, message: String, ui: com.demircantv.app
                 Text(f.reason, color = Dtv.TextSoft, fontSize = 15.sp, fontFamily = FontFamily.Monospace)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(
                 onClick = vm.player::retry,
                 colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
-            ) { Text("Şimdi yeniden dene", fontWeight = FontWeight.ExtraBold) }
+            ) { Text(if (ui.sourceCount > 1) "Baştan dene" else "Şimdi yeniden dene", fontWeight = FontWeight.ExtraBold) }
+            if (ui.sourceCount > 1) OutlinedButton(onClick = vm::openSourcePicker) { Text("Kaynak seç") }
             if (ui.isLive) OutlinedButton(onClick = { vm.zap(1) }) { Text("Sonraki kanal") }
             OutlinedButton(onClick = vm::back) { Text(if (ui.isLive) "Kanal listesi" else "Geri") }
         }

@@ -28,6 +28,7 @@ import com.demircantv.core.merge.Source
 import com.demircantv.core.util.CookieChallenge
 import com.demircantv.core.util.StreamSniffer
 import com.demircantv.core.util.StreamSniffer.Kind
+import com.demircantv.core.util.SourceKey
 import com.demircantv.core.util.XtreamUrls
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,9 +77,26 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         val status: String? = null,
         val error: String? = null,
         val failures: List<Failure> = emptyList(),
+        /** The channel's sources in the order they are tried, for choosing one by hand. */
+        val sources: List<SourceItem> = emptyList(),
+        /** True after the user picked the current source: it is not left for another on failure. */
+        val manual: Boolean = false,
     ) {
         val active: Boolean get() = sourceCount > 0
     }
+
+    data class SourceItem(
+        /** Quality (4K, FHD …) or "Kaynak 2". */
+        val label: String,
+        /** The name as the list wrote it, e.g. "TR: TRT 1 FHD". */
+        val name: String,
+        /** The source's server, without the login. */
+        val host: String,
+        /** [SourceKey] of the address, to remember a choice about it. */
+        val key: String,
+        /** Failed since the channel was started (or since the last retry). */
+        val failed: Boolean,
+    )
 
     /**
      * How the current source is being tried. format = null lets Media3 decide from the address;
@@ -114,6 +132,8 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
 
     private var sources: List<Source> = emptyList()
     private var index = 0
+    private var manual = false
+    private val failed = HashSet<Int>()
     private var attempt = Attempt(null, userAgent)
     private val failures = ArrayList<Failure>()
     /** Servers the network blocks in this session (see AccessBlock): their sources are not tried. */
@@ -173,15 +193,39 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         if (sources.isEmpty()) return
         this.sources = sources
         failures.clear()
-        _ui.value = Ui(title = title, isLive = live, sourceCount = sources.size)
+        failed.clear()
+        manual = false
+        _ui.value = Ui(title = title, isLive = live, sourceCount = sources.size, sources = items())
         startSource(0)
     }
 
     fun retry() {
         if (sources.isEmpty()) return
         failures.clear()
-        _ui.update { it.copy(error = null, failures = emptyList()) }
+        failed.clear()
+        manual = false
+        _ui.update { it.copy(error = null, failures = emptyList(), manual = false, sources = items()) }
         startSource(0)
+    }
+
+    /**
+     * Plays source [i] now, chosen by hand. If it fails the error card says so instead of moving
+     * on: the user asked for this one.
+     */
+    fun switchTo(i: Int) {
+        if (i !in sources.indices) return
+        val waiting = probeJob?.isActive == true // between two attempts: index is the one that just failed
+        if (i == index && !waiting && _ui.value.error == null && (player.isPlaying || _ui.value.buffering)) {
+            manual = true // already on it: keep it, just stop moving on
+            _ui.update { it.copy(manual = true) }
+            return
+        }
+        manual = true
+        failed -= i
+        watchJob?.cancel()
+        player.stop()
+        _ui.update { it.copy(error = null, manual = true, sources = items()) }
+        startSource(i)
     }
 
     fun togglePause() {
@@ -433,9 +477,16 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         // A provider's page may repeat the account as plain words: hide it before it is shown.
         val safe = listOfNotNull(sources[index].url, attempt.url).fold(reason) { text, url -> XtreamUrls.mask(text, url) }
         failures += Failure(clock.format(Date()), labelOf(index), safe)
+        failed += index
+        _ui.update { it.copy(sources = items()) }
+        if (manual) {
+            _ui.update { it.copy(error = "Seçtiğin kaynak (${labelOf(index)}) açılmadı.", failures = failures.toList(), buffering = false) }
+            return
+        }
         var next = index + 1
         while (next < sources.size && sources[next].url.toHttpUrlOrNull()?.host in blockedHosts) {
             failures += Failure(clock.format(Date()), labelOf(next), "Aynı sunucu, erişim engeli")
+            failed += next
             next++
         }
         if (next < sources.size) {
@@ -482,6 +533,16 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     }
 
     private fun labelOf(i: Int): String = sources[i].label.ifEmpty { "Kaynak ${i + 1}" }
+
+    private fun items(): List<SourceItem> = sources.mapIndexed { i, s ->
+        SourceItem(
+            label = labelOf(i),
+            name = XtreamUrls.mask(s.originalName, s.url),
+            host = s.url.toHttpUrlOrNull()?.host.orEmpty(),
+            key = SourceKey.of(s.url),
+            failed = i in failed,
+        )
+    }
 
     private fun blocked(e: Throwable): AccessBlockedException? {
         var cause: Throwable? = e

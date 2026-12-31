@@ -19,6 +19,7 @@ import com.demircantv.core.library.Library
 import com.demircantv.core.library.Movie
 import com.demircantv.core.library.Series
 import com.demircantv.core.merge.Channel
+import com.demircantv.core.util.SourceKey
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -85,6 +86,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settings.playlist.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val favorites: StateFlow<Set<String>> =
         settings.favorites.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    /** Channel id → key of the source the user wants tried first (see [SourceKey]). */
+    val preferredSources: StateFlow<Map<String, String>> =
+        settings.preferredSources.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     var screen by mutableStateOf<Screen>(Screen.Loading)
         private set
@@ -146,10 +150,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------- playback
 
     fun playChannel(channel: Channel, fullscreen: Boolean = false) {
+        playChannel(channel, preferredSources.value, fullscreen)
+    }
+
+    private fun playChannel(channel: Channel, preferred: Map<String, String>, fullscreen: Boolean) {
         currentChannelId = channel.id
-        player.play(channel.name, channel.sources, live = true)
+        // The chosen source goes first; the rest keep the quality order.
+        val sources = preferred[channel.id]?.let { key -> channel.sources.sortedBy { if (SourceKey.of(it.url) == key) 0 else 1 } }
+            ?: channel.sources
+        player.play(channel.name, sources, live = true)
         viewModelScope.launch { settings.setLastChannel(channel.id) }
         if (fullscreen) openPlayer()
+    }
+
+    var sourcePickerOpen by mutableStateOf(false)
+        private set
+
+    fun openSourcePicker() {
+        if (player.ui.value.sourceCount > 1) sourcePickerOpen = true
+    }
+
+    fun closeSourcePicker() {
+        sourcePickerOpen = false
+    }
+
+    /** Plays source [i] of the current channel now (see [PlayerController.switchTo]). */
+    fun switchSource(i: Int) = player.switchTo(i)
+
+    /** Makes source [key] the first one tried on the current channel, or forgets that if it already is. */
+    fun togglePreferredSource(key: String) {
+        val channelId = currentChannelId ?: return
+        val next = if (preferredSources.value[channelId] == key) null else key
+        viewModelScope.launch { settings.setPreferredSource(channelId, next) }
     }
 
     fun playMovie(movie: Movie) {
@@ -241,6 +273,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun resumeLastChannel() {
         val id = settings.lastChannel.first() ?: return
         val channel = library.value?.channels?.firstOrNull { it.id == id } ?: return
-        playChannel(channel)
+        playChannel(channel, settings.preferredSources.first(), fullscreen = false)
     }
 }

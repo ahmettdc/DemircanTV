@@ -261,8 +261,7 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, modifier: Modi
         }
         if (ui.active && ui.isLive) {
             Text(ui.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val source = if (ui.sourceCount > 1) "${ui.sourceLabel} · ${ui.sourceCount} kaynak" else ui.sourceLabel
-            if (source.isNotBlank()) Text(source, color = Dtv.Muted, fontSize = 15.sp)
+            SourceChip(vm, Dtv.TextSoft, 15)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = vm::openFullscreen,

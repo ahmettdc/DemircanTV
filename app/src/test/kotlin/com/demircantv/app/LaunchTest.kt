@@ -100,8 +100,41 @@ class LaunchTest {
         shot("28-ayarlar")
     }
 
-    private fun waitFor(text: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    @Test
+    fun aMergedChannelsSourceCanBePickedAndPinned() {
+        waitFor("Liste ekle")
+        File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)
+        runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(PlaylistConfig("Test", "http://example.invalid/list.m3u", SourceKind.URL, false)) }
+        compose.runOnUiThread { vm.finishImport() }
+        waitFor("Listeden bir kanal seç")
+
+        compose.onNodeWithText("Ulusal · 2 kaynak").performClick()
+        waitFor("1/2 kaynak", substring = true)
+        val channel = vm.library.value!!.channels.first { it.id == vm.currentChannelId }
+        assertEquals(listOf("TR: TRT 1 FHD", "TR: TRT 1 HD"), vm.player.ui.value.sources.map { it.name })
+
+        compose.onNodeWithText("1/2 kaynak", substring = true).performClick()
+        waitFor("Kaynaklar")
+        shot("19-kaynaklar")
+
+        // Pin the HD copy, then play it by hand.
+        compose.onAllNodesWithText("Önce bunu dene")[1].performClick()
+        val hd = vm.player.ui.value.sources[1].key
+        compose.waitUntil(5_000) { vm.preferredSources.value[channel.id] == hd }
+        compose.onNodeWithText("TR: TRT 1 HD").performClick()
+        compose.waitForIdle()
+        assertEquals(1, vm.player.ui.value.sourceIndex)
+        assertTrue(vm.player.ui.value.manual)
+        assertTrue(compose.onAllNodesWithText("Kaynaklar").fetchSemanticsNodes().isEmpty())
+
+        // Next time the channel starts, the pinned copy goes first.
+        compose.runOnUiThread { vm.playChannel(channel) }
+        assertEquals(listOf("TR: TRT 1 HD", "TR: TRT 1 FHD"), vm.player.ui.value.sources.map { it.name })
+        assertEquals(false, vm.player.ui.value.manual)
+    }
+
+    private fun waitFor(text: String, substring: Boolean = false) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun shot(name: String) {

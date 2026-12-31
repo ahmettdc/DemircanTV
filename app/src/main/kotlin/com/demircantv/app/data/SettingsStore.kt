@@ -44,6 +44,8 @@ class SettingsStore(private val context: Context) {
         val refreshOnStart = booleanPreferencesKey("refresh_on_start")
         val favorites = stringSetPreferencesKey("favorites")
         val lastChannel = stringPreferencesKey("last_channel")
+        /** "channelId<TAB>SourceKey": the source to try first on that channel. No addresses are stored. */
+        val preferredSources = stringSetPreferencesKey("preferred_sources")
     }
 
     val playlist: Flow<PlaylistConfig?> = context.dataStore.data.map { p -> p.toPlaylist() }
@@ -51,6 +53,22 @@ class SettingsStore(private val context: Context) {
     val favorites: Flow<Set<String>> = context.dataStore.data.map { it[Keys.favorites] ?: emptySet() }
 
     val lastChannel: Flow<String?> = context.dataStore.data.map { it[Keys.lastChannel] }
+
+    /** Channel id → [com.demircantv.core.util.SourceKey] of the source to try first. */
+    val preferredSources: Flow<Map<String, String>> = context.dataStore.data.map { p ->
+        p[Keys.preferredSources].orEmpty().mapNotNull { line ->
+            val tab = line.lastIndexOf('\t')
+            if (tab <= 0) null else line.substring(0, tab) to line.substring(tab + 1)
+        }.toMap()
+    }
+
+    /** [sourceKey] null forgets the choice, so the quality order applies again. */
+    suspend fun setPreferredSource(channelId: String, sourceKey: String?) {
+        context.dataStore.edit {
+            val kept = it[Keys.preferredSources].orEmpty().filterNot { line -> line.substringBeforeLast('\t') == channelId }
+            it[Keys.preferredSources] = if (sourceKey == null) kept.toSet() else (kept + "$channelId\t$sourceKey").toSet()
+        }
+    }
 
     suspend fun savePlaylist(config: PlaylistConfig) {
         val encrypted = box.encrypt(config.source)

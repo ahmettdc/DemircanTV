@@ -1,0 +1,41 @@
+package com.demircantv.core.util
+
+import com.demircantv.core.util.StreamSniffer.Kind
+
+/**
+ * Xtream Codes panels give live channels in a short form, `http://host:port/user/pass/123`, when the
+ * list is asked for without an output type. Many panels only serve video at the full form,
+ * `/live/user/pass/123.ts` or `.m3u8`, which is what dedicated IPTV apps use.
+ */
+object XtreamUrls {
+
+    private val SHORT = Regex("""^(https?://[^/?#]+)/([^/?#]+)/([^/?#]+)/(\d+)(?:\.(?:ts|m3u8))?$""", RegexOption.IGNORE_CASE)
+    private val LIVE = Regex("""^(https?://[^/?#]+)/live/([^/?#]+)/([^/?#]+)/(\d+)(?:\.(?:ts|m3u8))?$""", RegexOption.IGNORE_CASE)
+
+    private val ACCOUNT_PATH = Regex("""^https?://[^/?#]+/(?:(?:live|movie|series|timeshift)/)?([^/?#]+)/([^/?#]+)/[^/?#]+$""", RegexOption.IGNORE_CASE)
+    private val ACCOUNT_QUERY = Regex("""(?i)[?&](?:username|password|user|pass)=([^&#]+)""")
+
+    /**
+     * The account name and password inside an address, so they can be hidden in anything shown on
+     * screen (a provider's page may repeat them as plain words, which [Redact] cannot recognise).
+     */
+    fun secrets(url: String): List<String> {
+        val path = ACCOUNT_PATH.matchEntire(url.substringBefore('?'))?.groupValues?.drop(1).orEmpty()
+        val query = ACCOUNT_QUERY.findAll(url).map { it.groupValues[1] }.toList()
+        return (path + query).filter { it.length >= 3 }.distinct().sortedByDescending { it.length }
+    }
+
+    /** Replaces the account name and password of [url] in [text]. */
+    fun mask(text: String, url: String): String =
+        secrets(url).fold(text) { acc, secret -> acc.replace(secret, "•••") }
+
+    /** Other addresses for the same live channel, with their stream type. Empty for anything else. */
+    fun alternates(url: String): List<Pair<String, Kind>> {
+        val m = LIVE.matchEntire(url) ?: SHORT.matchEntire(url)?.takeIf { it.groupValues[2].lowercase() != "live" } ?: return emptyList()
+        val (base, user, pass, id) = m.destructured
+        return listOf(
+            "$base/live/$user/$pass/$id.ts" to Kind.MPEG_TS,
+            "$base/live/$user/$pass/$id.m3u8" to Kind.HLS,
+        ).filter { it.first != url }
+    }
+}

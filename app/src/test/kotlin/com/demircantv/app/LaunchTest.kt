@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -131,6 +132,20 @@ class LaunchTest {
         compose.runOnUiThread { vm.playChannel(channel) }
         assertEquals(listOf("TR: TRT 1 HD", "TR: TRT 1 FHD"), vm.player.ui.value.sources.map { it.name })
         assertEquals(false, vm.player.ui.value.manual)
+    }
+
+    @Test
+    fun filmsOfferAudioAndSubtitleChoices() {
+        waitFor("Liste ekle")
+        File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)
+        runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(PlaylistConfig("Test", "http://example.invalid/list.m3u", SourceKind.URL, false)) }
+        compose.runOnUiThread { vm.finishImport() }
+        waitFor("Listeden bir kanal seç")
+        compose.runOnUiThread { vm.playMovie(vm.library.value!!.movies.first()) }
+        compose.onNodeWithContentDescription("Ses ve altyazı").performClick()
+        waitFor("Cihazdan altyazı ekle")
+        compose.onNodeWithText("Kapalı").assertExists()
+        shot("ses-altyazi")
     }
 
     private fun waitFor(text: String, substring: Boolean = false) {

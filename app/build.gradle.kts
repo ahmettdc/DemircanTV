@@ -24,6 +24,8 @@ android {
         targetSdk = 36 // the tablet: Galaxy Tab S11 Ultra, Android 16
         versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("versionName").orNull ?: "0.1.0"
+        // Both devices are ARM (the TV may run 32-bit); leaving out x86 keeps FFmpeg's size in check.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     signingConfigs {
@@ -92,6 +94,7 @@ dependencies {
     implementation(libs.media3.exoplayer.dash)
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.ui)
+    implementation(libs.nextlib.media3ext)
 
     implementation(libs.okhttp)
     implementation(libs.coil.compose)

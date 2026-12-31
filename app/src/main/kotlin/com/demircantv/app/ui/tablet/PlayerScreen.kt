@@ -67,6 +67,7 @@ fun PlayerScreen(vm: MainViewModel) {
             }
             if (ui.isLive) LiveBadge()
             Spacer(Modifier.weight(1f))
+            RoundIcon(R.drawable.ic_subtitles, "Ses ve altyazı") { vm.openTracks() }
             if (ui.isLive) {
                 RoundIcon(R.drawable.ic_skip_previous, "Önceki kanal") { vm.zap(-1) }
                 RoundIcon(R.drawable.ic_skip_next, "Sonraki kanal") { vm.zap(1) }

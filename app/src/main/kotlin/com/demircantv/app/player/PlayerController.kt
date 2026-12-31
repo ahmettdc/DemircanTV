@@ -3,7 +3,18 @@ package com.demircantv.app.player
 import android.content.Context
 import androidx.annotation.OptIn
 import android.os.SystemClock
+import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -63,6 +74,8 @@ import java.util.concurrent.atomic.AtomicLong
 @OptIn(UnstableApi::class)
 class PlayerController(context: Context, private val http: OkHttpClient, private val userAgent: String) {
 
+    private val appContext = context.applicationContext
+
     data class Failure(val time: String, val source: String, val reason: String)
 
     data class Ui(
@@ -81,9 +94,26 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         val sources: List<SourceItem> = emptyList(),
         /** True after the user picked the current source: it is not left for another on failure. */
         val manual: Boolean = false,
+        val audio: List<TrackItem> = emptyList(),
+        val subtitles: List<TrackItem> = emptyList(),
+        val subtitlesOff: Boolean = true,
     ) {
         val active: Boolean get() = sourceCount > 0
     }
+
+    /** An audio or subtitle track of what is playing, for the "Ses ve altyazı" dialog. */
+    data class TrackItem(
+        /** "group:track" in the current tracks; only valid until the tracks change. */
+        val id: String,
+        val label: String,
+        /** Codec and channels, e.g. "E-AC3 · 5.1", or "dosyadan". */
+        val detail: String,
+        val selected: Boolean,
+        val supported: Boolean,
+    )
+
+    /** A subtitle file the user added, already converted to UTF-8 (see SubtitleText). */
+    data class SideSubtitle(val file: java.io.File, val mimeType: String, val label: String)
 
     data class SourceItem(
         /** Quality (4K, FHD …) or "Kaynak 2". */
@@ -112,7 +142,10 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         val reasons: List<String> = emptyList(),
     )
 
-    val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext).build()
+    val player: ExoPlayer = ExoPlayer.Builder(appContext, Renderers(appContext)).build().apply {
+        // Films and series that carry a Turkish dub next to the original start in Turkish.
+        trackSelectionParameters = trackSelectionParameters.buildUpon().setPreferredAudioLanguages("tr").build()
+    }
 
     private val _ui = MutableStateFlow(Ui())
     val ui: StateFlow<Ui> = _ui.asStateFlow()
@@ -134,6 +167,9 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     private var index = 0
     private var manual = false
     private val failed = HashSet<Int>()
+    private val sideSubtitles = ArrayList<SideSubtitle>()
+    /** Label of an added subtitle file, to turn on once the player has its track. */
+    private var pendingSubtitle: String? = null
     private var attempt = Attempt(null, userAgent)
     private val failures = ArrayList<Failure>()
     /** Servers the network blocks in this session (see AccessBlock): their sources are not tried. */
@@ -182,6 +218,10 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
                     firstFrame = true
                 }
 
+                override fun onTracksChanged(tracks: Tracks) {
+                    tracksChanged(tracks)
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     handleError(error)
                 }
@@ -195,6 +235,8 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         failures.clear()
         failed.clear()
         manual = false
+        sideSubtitles.clear()
+        pendingSubtitle = null
         _ui.value = Ui(title = title, isLive = live, sourceCount = sources.size, sources = items())
         startSource(0)
     }
@@ -279,7 +321,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         load()
     }
 
-    private fun load() {
+    private fun load(startMs: Long = C.TIME_UNSET) {
         val source = sources[index]
         val http = OkHttpDataSource.Factory(http).setUserAgent(attempt.userAgent).setTransferListener(transfer)
         source.referrer?.let { http.setDefaultRequestProperties(mapOf("Referer" to it)) }
@@ -296,7 +338,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
                 }
             }
             .build()
-        val mediaSource = try {
+        val main = try {
             if (attempt.format == Kind.HLS) {
                 HlsMediaSource.Factory(dataSource)
                     .setExtractorFactory(DefaultHlsExtractorFactory(TS_FLAGS, true))
@@ -312,12 +354,13 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             giveUp("Bu yayın türü desteklenmiyor")
             return
         }
+        val mediaSource = if (sideSubtitles.isEmpty()) main else MergingMediaSource(main, *sideSubtitles.map(::subtitleSource).toTypedArray())
         loadedBytes.set(0)
         head.reset()
         lastType = null
         playingSince = 0
         firstFrame = false
-        player.setMediaSource(mediaSource)
+        if (startMs == C.TIME_UNSET) player.setMediaSource(mediaSource) else player.setMediaSource(mediaSource, startMs)
         player.prepare()
         player.playWhenReady = true
         watch()
@@ -405,6 +448,141 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     private fun typeText(): String = lastType?.substringBefore(';')?.trim()?.ifEmpty { null } ?: "türü yok"
 
     /** The tracks Media3 found, with codec and whether this device can play them: "avc 1920x1080, mp4a-latm". */
+    // ------------------------------------------------------------ audio and subtitles
+
+    fun selectAudio(id: String) = select(id, C.TRACK_TYPE_AUDIO)
+
+    /** null turns subtitles off. */
+    fun selectSubtitle(id: String?) {
+        if (id == null) {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+        } else {
+            select(id, C.TRACK_TYPE_TEXT)
+        }
+    }
+
+    /**
+     * Adds a subtitle file to the film or episode that is playing and turns it on. The player
+     * starts again from the same moment, since Media3 takes side files only when it prepares.
+     */
+    fun addSubtitle(subtitle: SideSubtitle) {
+        if (sources.isEmpty() || _ui.value.isLive) return
+        sideSubtitles.removeAll { it.label == subtitle.label }
+        sideSubtitles += subtitle
+        pendingSubtitle = subtitle.label
+        val position = player.currentPosition
+        probeJob?.cancel()
+        watchJob?.cancel()
+        load(position)
+    }
+
+    private fun select(id: String, type: Int) {
+        val (g, t) = id.split(':').map { it.toIntOrNull() ?: return }
+        val group = player.currentTracks.groups.getOrNull(g)?.takeIf { it.type == type } ?: return
+        if (t !in 0 until group.length) return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(type, false)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, t))
+            .build()
+    }
+
+    private fun tracksChanged(tracks: Tracks) {
+        val wanted = pendingSubtitle
+        if (wanted != null) {
+            tracks.groups.forEachIndexed { g, group ->
+                if (group.type == C.TRACK_TYPE_TEXT && (0 until group.length).any { group.getTrackFormat(it).label == wanted }) {
+                    pendingSubtitle = null
+                    val t = (0 until group.length).first { group.getTrackFormat(it).label == wanted }
+                    select("$g:$t", C.TRACK_TYPE_TEXT)
+                    return // the new selection reports the tracks again
+                }
+            }
+        }
+        val audio = ArrayList<TrackItem>()
+        val text = ArrayList<TrackItem>()
+        tracks.groups.forEachIndexed { g, group ->
+            for (t in 0 until group.length) {
+                val format = group.getTrackFormat(t)
+                when (group.type) {
+                    C.TRACK_TYPE_AUDIO -> audio += TrackItem(
+                        id = "$g:$t",
+                        label = trackName(format, "Ses ${audio.size + 1}"),
+                        detail = listOfNotNull(codecName(format), channels(format.channelCount)).joinToString(" · "),
+                        selected = group.isTrackSelected(t),
+                        supported = group.isTrackSupported(t),
+                    )
+                    C.TRACK_TYPE_TEXT -> text += TrackItem(
+                        id = "$g:$t",
+                        label = trackName(format, "Altyazı ${text.size + 1}"),
+                        detail = if (sideSubtitles.any { it.label == format.label }) "dosyadan" else codecName(format).orEmpty(),
+                        selected = group.isTrackSelected(t),
+                        supported = group.isTrackSupported(t),
+                    )
+                }
+            }
+        }
+        _ui.update { it.copy(audio = audio, subtitles = text, subtitlesOff = text.none { s -> s.selected }) }
+    }
+
+    private fun trackName(format: Format, fallback: String): String {
+        val language = format.language?.takeUnless { it == C.LANGUAGE_UNDETERMINED || it.isBlank() }
+            ?.let { Locale.forLanguageTag(it).getDisplayLanguage(TURKISH).takeIf { name -> name.isNotBlank() && name != it } }
+            ?.replaceFirstChar { it.titlecase(TURKISH) }
+        val label = format.label?.trim()?.ifEmpty { null }
+        return when {
+            label != null && language != null && !label.contains(language, ignoreCase = true) -> "$label ($language)"
+            label != null -> label
+            language != null -> language
+            else -> fallback
+        }
+    }
+
+    private fun codecName(format: Format): String? = when (val mime = format.sampleMimeType ?: format.codecs) {
+        null -> null
+        MimeTypes.AUDIO_AAC -> "AAC"
+        MimeTypes.AUDIO_AC3 -> "AC3"
+        MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC -> "E-AC3"
+        MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_DTS_EXPRESS -> "DTS"
+        MimeTypes.AUDIO_TRUEHD -> "TrueHD"
+        MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_MPEG_L2 -> "MP3"
+        MimeTypes.AUDIO_OPUS -> "Opus"
+        MimeTypes.AUDIO_VORBIS -> "Vorbis"
+        MimeTypes.AUDIO_FLAC -> "FLAC"
+        MimeTypes.APPLICATION_SUBRIP -> "SRT"
+        MimeTypes.TEXT_SSA -> "ASS"
+        MimeTypes.TEXT_VTT -> "WebVTT"
+        MimeTypes.APPLICATION_PGS -> "PGS"
+        MimeTypes.APPLICATION_VOBSUB -> "VobSub"
+        MimeTypes.APPLICATION_TX3G -> "tx3g"
+        MimeTypes.APPLICATION_MEDIA3_CUES -> format.codecs?.let { codecName(format.buildUpon().setSampleMimeType(it).setCodecs(null).build()) }
+        else -> mime.substringAfter('/').uppercase()
+    }
+
+    private fun channels(count: Int): String? = when (count) {
+        Format.NO_VALUE, 0 -> null
+        1 -> "mono"
+        2 -> "stereo"
+        6 -> "5.1"
+        8 -> "7.1"
+        else -> "$count kanal"
+    }
+
+    /** A side file as its own source, read with the same subtitle parsers Media3 uses for embedded tracks. */
+    private fun subtitleSource(subtitle: SideSubtitle): MediaSource {
+        val format = Format.Builder()
+            .setSampleMimeType(subtitle.mimeType)
+            .setLabel(subtitle.label)
+            .setId("dosya:${subtitle.label}")
+            .build()
+        val parsers = DefaultSubtitleParserFactory()
+        val extractors = ExtractorsFactory { arrayOf(SubtitleExtractor(parsers.create(format), format)) }
+        return ProgressiveMediaSource.Factory(DefaultDataSource.Factory(appContext), extractors)
+            .createMediaSource(MediaItem.fromUri(Uri.fromFile(subtitle.file)))
+    }
+
     private fun tracksText(): String {
         val groups = player.currentTracks.groups
         if (groups.isEmpty()) return "ses/görüntü izi bulunamadı"
@@ -573,6 +751,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     }
 
     private companion object {
+        val TURKISH: Locale = Locale.forLanguageTag("tr")
         const val STALL_MS = 25_000L
         const val ATTEMPT_GAP_MS = 3_000L
         const val RETRY_GAP_MS = 3_000L

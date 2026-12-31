@@ -30,4 +30,5 @@ fun TabletApp(vm: MainViewModel) {
     }
     TestDialog(vm)
     SourcePicker(vm)
+    TracksDialog(vm)
 }

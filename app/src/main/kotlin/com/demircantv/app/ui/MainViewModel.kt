@@ -1,5 +1,13 @@
 package com.demircantv.app.ui
 
+import java.io.IOException
+import java.io.File
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.demircantv.core.util.SubtitleText
+import androidx.media3.common.MimeTypes
+import android.provider.OpenableColumns
+import android.net.Uri
 import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -163,6 +171,78 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (fullscreen) openPlayer()
     }
 
+    var tracksOpen by mutableStateOf(false)
+        private set
+    /** Why the last subtitle file could not be added; null when it worked or none was tried. */
+    var subtitleError by mutableStateOf<String?>(null)
+        private set
+    var subtitleBusy by mutableStateOf(false)
+        private set
+
+    fun openTracks() {
+        subtitleError = null
+        tracksOpen = true
+    }
+
+    fun closeTracks() {
+        tracksOpen = false
+    }
+
+    /** Reads a subtitle file the user picked, fixes its encoding and adds it to what is playing. */
+    fun addSubtitle(uri: Uri) {
+        val app = getApplication<Application>()
+        subtitleError = null
+        subtitleBusy = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = app.contentResolver
+                    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    } ?: uri.lastPathSegment ?: "altyazı"
+                    val bytes = resolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            if (out.size() > SubtitleText.MAX_BYTES) break
+                        }
+                        out.toByteArray()
+                    } ?: throw IOException("Dosya açılamadı.")
+                    val prepared = SubtitleText.prepare(bytes, name)
+                    val dir = File(app.cacheDir, SUBTITLE_DIR).apply { mkdirs() }
+                    val file = File(dir, "${System.currentTimeMillis()}.${prepared.format.extension}")
+                    file.writeText(prepared.text)
+                    val mime = when (prepared.format) {
+                        SubtitleText.Format.SRT -> MimeTypes.APPLICATION_SUBRIP
+                        SubtitleText.Format.VTT -> MimeTypes.TEXT_VTT
+                        SubtitleText.Format.SSA -> MimeTypes.TEXT_SSA
+                        SubtitleText.Format.TTML -> MimeTypes.APPLICATION_TTML
+                    }
+                    PlayerController.SideSubtitle(file, mime, name.substringBeforeLast('.').ifEmpty { name })
+                }
+            }
+            subtitleBusy = false
+            result.onSuccess {
+                player.addSubtitle(it)
+                tracksOpen = false
+            }.onFailure { e ->
+                subtitleError = when (e) {
+                    is SubtitleText.UnsupportedSubtitleException -> e.message
+                    is SecurityException -> "Dosyayı okuma izni yok."
+                    else -> e.message ?: "Altyazı eklenemedi."
+                }
+            }
+        }
+    }
+
+    private fun clearSubtitleFiles() {
+        val dir = File(getApplication<Application>().cacheDir, SUBTITLE_DIR)
+        viewModelScope.launch(Dispatchers.IO) { dir.deleteRecursively() }
+    }
+
     var sourcePickerOpen by mutableStateOf(false)
         private set
 
@@ -185,12 +265,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playMovie(movie: Movie) {
+        clearSubtitleFiles()
         currentChannelId = null
         player.play(movie.title, listOf(movie.source), live = false)
         openPlayer()
     }
 
     fun playEpisode(series: Series, episode: Episode) {
+        clearSubtitleFiles()
         currentChannelId = null
         player.play("${series.title} · S${episode.season} B${episode.number}", listOf(episode.source), live = false)
         openPlayer()
@@ -274,5 +356,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val id = settings.lastChannel.first() ?: return
         val channel = library.value?.channels?.firstOrNull { it.id == id } ?: return
         playChannel(channel, settings.preferredSources.first(), fullscreen = false)
+    }
+
+    private companion object {
+        const val SUBTITLE_DIR = "subtitles"
     }
 }

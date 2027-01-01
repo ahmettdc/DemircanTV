@@ -213,7 +213,7 @@ class SettingsStore(private val context: Context) {
 
     val parental: Flow<ParentalPrefs> = context.dataStore.data.map { p ->
         ParentalPrefs(p[Keys.pinHash], p[Keys.lockedGroups].orEmpty(), p[Keys.hideLocked] ?: false)
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     /** [hash] null takes the PIN away, and with it every lock. */
     suspend fun setPin(hash: String?) {
@@ -249,7 +249,7 @@ class SettingsStore(private val context: Context) {
             }.toMap(),
             splitKeys = p[Keys.splitSources].orEmpty(),
         )
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     /** Hides a group of the list everywhere, or shows it again. */
     suspend fun setGroupHidden(group: String, hidden: Boolean) {
@@ -281,7 +281,7 @@ class SettingsStore(private val context: Context) {
             added = pairs(p[Keys.categoryAdded]),
             removed = pairs(p[Keys.categoryRemoved]),
         )
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun saveCategories(edits: CategoryEdits) {
         fun lines(map: Map<String, Set<String>>) = map.flatMap { (id, set) -> set.map { "$id\t$it" } }.toSet()
@@ -301,7 +301,7 @@ class SettingsStore(private val context: Context) {
             subtitleSize = (p[Keys.subtitleSize] ?: 1).coerceIn(0, 3),
             subtitleBackground = (p[Keys.subtitleBackground] ?: 0).coerceIn(0, 2),
         )
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun savePlayerPrefs(prefs: PlayerPrefs) {
         edit {
@@ -316,7 +316,7 @@ class SettingsStore(private val context: Context) {
 
     val lookPrefs: Flow<LookPrefs> = context.dataStore.data.map { p ->
         LookPrefs(channelNumbers = p[Keys.channelNumbers] ?: true, dense = p[Keys.dense] ?: false, startChooser = p[Keys.startChooser] ?: true)
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun saveLookPrefs(prefs: LookPrefs) {
         edit {
@@ -328,7 +328,7 @@ class SettingsStore(private val context: Context) {
 
     val epgPrefs: Flow<EpgPrefs> = context.dataStore.data.map { p ->
         EpgPrefs(enabled = p[Keys.epgEnabled] ?: true, shiftMinutes = p[Keys.epgShift] ?: 0)
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun saveEpgPrefs(prefs: EpgPrefs) {
         edit {
@@ -340,7 +340,7 @@ class SettingsStore(private val context: Context) {
     /** Reminders, soonest first. */
     val reminders: Flow<List<Reminder>> = context.dataStore.data.map { p ->
         p[Keys.reminders].orEmpty().mapNotNull(::parseReminder).sortedBy { it.start }
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun addReminder(r: Reminder) {
         edit { p ->
@@ -369,7 +369,7 @@ class SettingsStore(private val context: Context) {
         return Reminder(f[0], f[3], f[1].toLongOrNull() ?: return null, f[2].toLongOrNull() ?: return null, f[4])
     }
 
-    val autoUpdate: Flow<Boolean> = context.dataStore.data.map { it[Keys.autoUpdate] ?: true }.distinctUntilChanged()
+    val autoUpdate: Flow<Boolean> = context.dataStore.data.map { it[Keys.autoUpdate] ?: true }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun setAutoUpdate(on: Boolean) {
         edit { it[Keys.autoUpdate] = on }
@@ -382,16 +382,19 @@ class SettingsStore(private val context: Context) {
     }
 
     /** The full-screen player's gesture help was shown once. */
-    val gesturesSeen: Flow<Boolean> = context.dataStore.data.map { it[Keys.gesturesSeen] ?: false }.distinctUntilChanged()
+    val gesturesSeen: Flow<Boolean> = context.dataStore.data.map { it[Keys.gesturesSeen] ?: false }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun setGesturesSeen(seen: Boolean) {
         edit { it[Keys.gesturesSeen] = seen }
     }
 
-    /** Film or episode id → where it was left. */
+    /**
+     * Film or episode id → where it was left. Like the other settings flows, read off the main thread
+     * and passed on only when it changed: every channel change writes the store (the last channel).
+     */
     val watchProgress: Flow<Map<String, WatchProgress>> = context.dataStore.data.map { p ->
         p[Keys.watchProgress].orEmpty().mapNotNull(::parseProgress).toMap()
-    }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     /** [episode]: the series id, season and number when [id] is an episode. */
     suspend fun saveProgress(id: String, positionMs: Long, durationMs: Long, episode: Triple<String, Int, Int>? = null) {
@@ -452,7 +455,7 @@ class SettingsStore(private val context: Context) {
      * Rows taken off "İzlemeye devam et", as "id<TAB>savedAt": a row comes back by itself once that
      * film or episode is watched again. Where it was left is kept.
      */
-    val dismissedContinue: Flow<Set<String>> = context.dataStore.data.map { it[Keys.dismissedContinue].orEmpty() }.distinctUntilChanged()
+    val dismissedContinue: Flow<Set<String>> = context.dataStore.data.map { it[Keys.dismissedContinue].orEmpty() }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun dismissContinue(key: String) {
         edit { p ->
@@ -464,7 +467,7 @@ class SettingsStore(private val context: Context) {
     /** Channel ids, the last watched first. Before 0.1.24 only the last one was kept. */
     val recentChannels: Flow<List<String>> = context.dataStore.data.map { p ->
         p[Keys.recentChannels]?.split('\n')?.filter { it.isNotEmpty() } ?: listOfNotNull(p[Keys.lastChannel])
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     /** Every saved list, and which one is in use. Decrypted only when they change, and off the main thread. */
     private val lists: Flow<Pair<List<PlaylistConfig>, String?>> = context.dataStore.data
@@ -479,9 +482,9 @@ class SettingsStore(private val context: Context) {
     val playlist: Flow<PlaylistConfig?> = lists.map { (all, active) -> all.firstOrNull { it.id == active } ?: all.firstOrNull() }
         .distinctUntilChanged()
 
-    val favorites: Flow<Set<String>> = context.dataStore.data.map { it[Keys.favorites] ?: emptySet() }
+    val favorites: Flow<Set<String>> = context.dataStore.data.map { it[Keys.favorites] ?: emptySet() }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
-    val lastChannel: Flow<String?> = context.dataStore.data.map { it[Keys.lastChannel] }
+    val lastChannel: Flow<String?> = context.dataStore.data.map { it[Keys.lastChannel] }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     /**
      * Channel id → [com.demircantv.core.util.SourceKey]s in the order to try them (see
@@ -492,7 +495,7 @@ class SettingsStore(private val context: Context) {
             val tab = line.lastIndexOf('\t')
             if (tab <= 0) null else line.substring(0, tab) to line.substring(tab + 1).split(',').filter { it.isNotEmpty() }
         }.toMap()
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     /** [keys] null forgets the order, so the quality order applies again. */
     suspend fun setSourceOrder(channelId: String, keys: List<String>?) {

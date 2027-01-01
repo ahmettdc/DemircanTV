@@ -44,4 +44,23 @@ class XtreamUrlsTest {
         assertEquals(emptyList(), XtreamUrls.alternates("http://h/hls/channel/index.m3u8"))
         assertEquals(emptyList(), XtreamUrls.alternates("http://h/u/p/7?token=1"))
     }
+
+    @Test
+    fun findsThePanelAccountOfAListFromItsAddresses() {
+        assertEquals(XtreamUrls.Account("http://h.invalid:8080", "u", "p"), XtreamUrls.account("http://h.invalid:8080/live/u/p/42.ts"))
+        assertEquals(XtreamUrls.Account("http://h.invalid:8080", "u", "p"), XtreamUrls.account("http://h.invalid:8080/u/p/42"))
+        assertEquals(XtreamUrls.Account("https://h.invalid", "a b", "p@ss"), XtreamUrls.account("https://h.invalid/movie/a%20b/p%40ss/7.mkv"))
+        assertEquals(null, XtreamUrls.account("http://cdn.invalid/hls/trt1/1234.ts"))
+        assertEquals(null, XtreamUrls.account("http://cdn.invalid/trt1/index.m3u8"))
+        val main = XtreamUrls.mainAccount(
+            sequenceOf(
+                "http://h.invalid/live/u/p/1.ts",
+                "http://cdn.invalid/trt1/index.m3u8",
+                "http://h.invalid/live/u/p/2.ts",
+                "http://other.invalid/live/x/y/3.ts",
+            ),
+        )
+        assertEquals(XtreamUrls.Account("http://h.invalid", "u", "p"), main)
+        assertEquals(null, XtreamUrls.mainAccount(sequenceOf("http://cdn.invalid/trt1/index.m3u8")))
+    }
 }

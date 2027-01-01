@@ -8,6 +8,7 @@ import com.demircantv.core.epg.Programme
 import com.demircantv.core.library.Library
 import com.demircantv.core.merge.Channel
 import com.demircantv.core.util.Redact
+import com.demircantv.core.util.XtreamUrls
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,7 +32,28 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 /** Where a list's guide address comes from (Settings › Rehber says it). */
-enum class EpgOrigin { CUSTOM, LIST, PANEL, NONE }
+enum class EpgOrigin(val label: String) {
+    CUSTOM("Senin eklediğin adres"),
+    LIST("Listenin içindeki rehber adresi"),
+    PANEL("Sağlayıcının rehberi (xmltv.php)"),
+    /** The panel's xmltv.php, found from the account in the channel addresses. */
+    FOUND("Kanal adreslerinden bulunan sağlayıcı rehberi (xmltv.php)"),
+    NONE("Yok"),
+}
+
+/**
+ * A list's guide addresses, in steps: the next step is tried only when the ones before brought
+ * nothing. The addresses of one step (a list may name several) are read together.
+ */
+data class EpgPlan(val steps: List<Pair<EpgOrigin, List<String>>>) {
+    val urls: List<String> get() = steps.flatMap { it.second }
+    val origins: List<EpgOrigin> get() = steps.map { it.first }
+    fun isEmpty() = steps.isEmpty()
+
+    companion object {
+        val EMPTY = EpgPlan(emptyList())
+    }
+}
 
 /**
  * The guide (EPG) of the list in use: downloaded from XMLTV addresses, matched to the channels,
@@ -43,8 +65,8 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
         data object Idle : State
         data class Loading(val programmes: Int) : State
         data class Failed(val message: String) : State
-        /** The last download: how many channels got a schedule, and whether the file was cut short. */
-        data class Done(val channels: Int, val cut: Boolean) : State
+        /** The last download: how many channels got a schedule, whether the file was cut short, and from where. */
+        data class Done(val channels: Int, val cut: Boolean, val origin: EpgOrigin) : State
     }
 
     // A guide streams for a while: a slow server may pause longer than a list would.
@@ -55,6 +77,9 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
     val guide: StateFlow<Guide> = _guide.asStateFlow()
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
+    private val _origin = MutableStateFlow(EpgOrigin.NONE)
+    /** Where the guide shown came from. */
+    val origin: StateFlow<EpgOrigin> = _origin.asStateFlow()
 
     private val mutex = Mutex()
     /** The list [guide] belongs to, and which addresses it came from. */
@@ -70,8 +95,9 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
             if (shownList == listId) return@withLock
             val cached = runCatching { readCache(file(listId)) }.getOrNull()
             shownList = listId
-            shownSource = cached?.second
-            _guide.value = cached?.first ?: Guide.EMPTY
+            shownSource = cached?.source
+            _guide.value = cached?.guide ?: Guide.EMPTY
+            _origin.value = cached?.origin ?: EpgOrigin.NONE
             _state.value = State.Idle
         }
     }
@@ -80,56 +106,86 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
     fun isFresh(listId: String, urls: List<String>, now: Long): Boolean =
         shownList == listId && shownSource == fingerprint(urls) && now - _guide.value.fetchedAt in 0 until MAX_AGE_MS
 
-    /** Downloads the guide for [channels]; on failure the old one stays. */
-    suspend fun refresh(listId: String, urls: List<String>, channels: List<Channel>, now: Long = System.currentTimeMillis()): Boolean =
+    @VisibleForTesting
+    internal suspend fun refresh(listId: String, urls: List<String>, channels: List<Channel>, now: Long): Boolean =
+        refresh(listId, EpgPlan(listOf(EpgOrigin.LIST to urls)), channels, now)
+
+    /**
+     * Downloads the guide for [channels], step by step until one brings programmes of these
+     * channels; on failure the old guide stays and the message says what each step ran into.
+     */
+    suspend fun refresh(listId: String, plan: EpgPlan, channels: List<Channel>, now: Long = System.currentTimeMillis()): Boolean =
         withContext(Dispatchers.IO) {
             _state.value = State.Loading(0)
             val matcher = EpgMatcher(channels)
             val collected = HashMap<String, MutableList<Programme>>()
-            var error: Exception? = null
             var seen = 0
             var cut = false
+            var used: EpgOrigin? = null
+            val failures = ArrayList<Pair<EpgOrigin, String>>()
             val job = coroutineContext[Job]
-            for (url in urls.take(MAX_URLS)) {
-                try {
-                    val before = seen
-                    fetch(url) { input ->
-                        val result = XmltvReader.read(input, matcher, now - KEEP_PAST_MS, now + KEEP_AHEAD_MS, collected) { n ->
-                            job?.ensureActive() // a list change or a new refresh stops this one
-                            _state.value = State.Loading(before + n)
+            for ((origin, urls) in plan.steps) {
+                var error: String? = null
+                var stepSeen = 0
+                for (url in urls.take(MAX_URLS)) {
+                    try {
+                        val before = seen
+                        fetch(url) { input ->
+                            val result = XmltvReader.read(input, matcher, now - KEEP_PAST_MS, now + KEEP_AHEAD_MS, collected) { n ->
+                                job?.ensureActive() // a list change or a new refresh stops this one
+                                _state.value = State.Loading(before + n)
+                            }
+                            seen += result.programmes
+                            stepSeen += result.programmes
+                            cut = cut || result.cut
                         }
-                        seen += result.programmes
-                        cut = cut || result.cut
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (error == null) error = reason(e, url)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (error == null) error = e
+                    ensureActive()
                 }
-                ensureActive()
+                if (collected.isNotEmpty()) {
+                    used = origin
+                    break
+                }
+                failures += origin to when {
+                    stepSeen > 0 -> NO_MATCH
+                    error != null -> "indirilemedi: $error"
+                    else -> NO_PROGRAMMES
+                }
             }
-            if (collected.isEmpty()) {
-                _state.value = State.Failed(
-                    when {
-                        error != null -> message(error)
-                        seen > 0 -> "Rehberdeki kanallar bu listedekilerle eşleşmedi."
-                        else -> "Rehber dosyasında yayın akışı yok."
-                    },
-                )
+            if (used == null) {
+                _state.value = State.Failed(failureText(failures))
                 return@withContext false
             }
             val guide = Guide.of(collected, now)
-            val source = fingerprint(urls)
-            runCatching { writeCache(file(listId), guide, source) }
+            val source = fingerprint(plan.urls)
+            runCatching { writeCache(file(listId), guide, source, used) }
             mutex.withLock {
                 if (shownList == listId) {
                     _guide.value = guide
+                    _origin.value = used
                     shownSource = source
                 }
             }
-            _state.value = State.Done(guide.channelCount, cut)
+            _state.value = State.Done(guide.channelCount, cut, used)
             true
         }
+
+    private fun failureText(failures: List<Pair<EpgOrigin, String>>): String {
+        val single = failures.singleOrNull()
+        return when {
+            failures.isEmpty() -> "Rehber adresi yok."
+            single != null -> when (val why = single.second) {
+                NO_MATCH -> "Rehberdeki kanallar bu listedekilerle eşleşmedi."
+                NO_PROGRAMMES -> "Rehber dosyasında yayın akışı yok."
+                else -> "Rehber ${why.replaceFirstChar { it.lowercase() }}"
+            }
+            else -> "Rehber alınamadı:" + failures.joinToString("") { (origin, why) -> "\n• ${origin.label}: $why." }.replace("..", ".")
+        }
+    }
 
     private fun fetch(url: String, read: (InputStream) -> Unit) {
         val request = Request.Builder().url(url).header("User-Agent", userAgent).build()
@@ -155,17 +211,18 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
         _guide.value = guide
     }
 
-    private fun message(e: Exception): String = "Rehber indirilemedi: " + when (e) {
-        is AccessBlockedException -> e.message
+    /** Why [url] could not be read, with no account name or password in it. */
+    private fun reason(e: Exception, url: String): String = when (e) {
+        is AccessBlockedException -> e.message.orEmpty()
         is UnknownHostException -> "sunucu bulunamadı."
-        else -> Redact.text(e.message ?: e.javaClass.simpleName)
+        else -> XtreamUrls.mask(Redact.text(e.message ?: e.javaClass.simpleName), url)
     }
 
-    private fun writeCache(target: File, guide: Guide, source: String) {
+    private fun writeCache(target: File, guide: Guide, source: String, origin: EpgOrigin) {
         target.parentFile?.mkdirs()
         val part = File(target.path + ".part")
         GZIPOutputStream(part.outputStream().buffered(BUFFER)).bufferedWriter().use { w ->
-            w.write("$MAGIC\t${guide.fetchedAt}\t$source\n")
+            w.write("$MAGIC\t${guide.fetchedAt}\t$source\t${origin.name}\n")
             for ((id, list) in guide.byChannel) {
                 for (p in list) {
                     w.write(id)
@@ -187,7 +244,9 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
         }
     }
 
-    private fun readCache(file: File): Pair<Guide, String>? {
+    private class Cached(val guide: Guide, val source: String, val origin: EpgOrigin)
+
+    private fun readCache(file: File): Cached? {
         if (!file.isFile) return null
         return GZIPInputStream(file.inputStream().buffered(BUFFER)).bufferedReader().use { r ->
             val head = r.readLine()?.split('\t') ?: return null
@@ -201,7 +260,8 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
                 byChannel.getOrPut(f[0]) { ArrayList() } +=
                     Programme(start, stop, unescape(f[3]), unescape(f[4]).ifEmpty { null }, unescape(f[5]).ifEmpty { null }, unescape(f[6]).ifEmpty { null })
             }
-            Guide(byChannel, head[1].toLongOrNull() ?: 0) to head[2]
+            val origin = head.getOrNull(3)?.let { name -> EpgOrigin.entries.firstOrNull { it.name == name } } ?: EpgOrigin.NONE
+            Cached(Guide(byChannel, head[1].toLongOrNull() ?: 0), head[2], origin)
         }
     }
 
@@ -209,22 +269,40 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
         private const val DIR = "epg"
         private const val MAGIC = "DTVEPG1"
         private const val BUFFER = 64 * 1024
+        /** Addresses read in one step (a list may name many). */
         private const val MAX_URLS = 3
+        private const val NO_MATCH = "kanallar bu listedekilerle eşleşmedi"
+        private const val NO_PROGRAMMES = "dosyada yayın akışı yok"
         const val MAX_AGE_MS = 12 * 60 * 60 * 1000L
         const val KEEP_PAST_MS = 24 * 60 * 60 * 1000L
         const val KEEP_AHEAD_MS = 2 * 24 * 60 * 60 * 1000L
 
         /**
-         * The guide addresses for a list: the user's own, else the list's url-tvg (comma-separated
-         * addresses allowed), else the Xtream panel's xmltv.php (for a panel's get.php list too).
+         * The guide addresses for a list, in the order they are tried: the user's own, the list's
+         * url-tvg (comma-separated addresses allowed), the Xtream panel's xmltv.php (for a panel's
+         * get.php list too), then the xmltv.php of the account the channel addresses carry.
          */
-        fun urls(config: PlaylistConfig, lib: Library?): Pair<EpgOrigin, List<String>> {
-            config.epgUrl?.trim()?.takeIf(::isWeb)?.let { return EpgOrigin.CUSTOM to listOf(it) }
-            lib?.epgUrl?.split(',', ' ', '\n')?.map { it.trim() }?.filter(::isWeb)?.distinct()?.takeIf { it.isNotEmpty() }
-                ?.let { return EpgOrigin.LIST to it }
+        fun plan(config: PlaylistConfig, lib: Library?): EpgPlan {
+            val steps = ArrayList<Pair<EpgOrigin, List<String>>>()
+            fun add(origin: EpgOrigin, urls: List<String>) {
+                val fresh = urls.filter { url -> steps.none { url in it.second } }
+                if (fresh.isNotEmpty()) steps += origin to fresh
+            }
+            config.epgUrl?.trim()?.takeIf(::isWeb)?.let { add(EpgOrigin.CUSTOM, listOf(it)) }
+            lib?.epgUrl?.split(',', ' ', '\n')?.map { it.trim() }?.filter(::isWeb)?.distinct()?.let { add(EpgOrigin.LIST, it) }
             val panel = config.xtream
                 ?: if (config.kind == SourceKind.URL && config.source.contains("get.php", ignoreCase = true)) XtreamAccount.fromApiUrl(config.source) else null
-            return panel?.let { EpgOrigin.PANEL to listOf(it.epgUrl) } ?: (EpgOrigin.NONE to emptyList())
+            panel?.let { add(EpgOrigin.PANEL, listOf(it.epgUrl)) }
+            lib?.let(::foundInAddresses)?.let { add(EpgOrigin.FOUND, listOf(it)) }
+            return EpgPlan(steps)
+        }
+
+        /** The xmltv.php of the panel most channels (or films) play from. */
+        private fun foundInAddresses(lib: Library): String? {
+            val urls = lib.channels.asSequence().flatMap { c -> c.sources.asSequence().map { it.url } } +
+                lib.movies.asSequence().map { it.source.url }
+            val account = XtreamUrls.mainAccount(urls) ?: return null
+            return runCatching { XtreamAccount(account.base, account.user, account.pass).epgUrl }.getOrNull()
         }
 
         private fun isWeb(url: String) = url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)

@@ -29,6 +29,28 @@ object XtreamUrls {
     fun mask(text: String, url: String): String =
         secrets(url).fold(text) { acc, secret -> acc.replace(secret, "•••") }
 
+    /** A panel account: base is scheme://host[:port]; name and password as the panel knows them. */
+    data class Account(val base: String, val user: String, val pass: String)
+
+    private val ANY_STREAM = Regex("""^(https?://[^/?#]+)/(?:(live|movie|series)/)?([^/?#]+)/([^/?#]+)/(\d+)(?:\.[a-z0-9]{2,4})?$""", RegexOption.IGNORE_CASE)
+    /** First path parts that are folders of a stream server, not an account name. */
+    private val NOT_A_NAME = setOf("live", "movie", "series", "timeshift", "hls", "play", "stream", "streaming", "channel", "channels")
+
+    /** The panel account a channel, film or episode address plays from (…/live/name/password/123.ts and the like). */
+    fun account(url: String): Account? {
+        val m = ANY_STREAM.matchEntire(url.substringBefore('?')) ?: return null
+        val (base, kind, user, pass) = m.destructured
+        if (kind.isEmpty() && user.lowercase() in NOT_A_NAME) return null
+        return Account(base, decode(user), decode(pass))
+    }
+
+    /** The account most of [urls] play from, as in a list a panel wrote; null when none does. */
+    fun mainAccount(urls: Sequence<String>): Account? =
+        urls.mapNotNull(::account).groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+
+    private fun decode(part: String): String =
+        if ('%' !in part) part else runCatching { java.net.URLDecoder.decode(part.replace("+", "%2B"), "UTF-8") }.getOrDefault(part)
+
     /** A live channel address split up. base is scheme://host[:port]. */
     data class Parts(val base: String, val user: String, val pass: String, val id: String)
 

@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.collectLatest
 import com.demircantv.core.epg.Programme
 import com.demircantv.core.epg.Guide
 import com.demircantv.app.data.EpgOrigin
+import com.demircantv.app.data.EpgPlan
 import com.demircantv.app.data.EpgRepository
 import com.demircantv.app.data.EpgPrefs
 import com.demircantv.app.data.PlaylistConfig
@@ -166,6 +167,21 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, Guide.EMPTY)
     val epgState: StateFlow<EpgRepository.State> = epg.state
+    /** Where the guide shown came from. */
+    val epgUsedOrigin: StateFlow<EpgOrigin> = epg.origin
+
+    private var planFor: Pair<PlaylistConfig, Library?>? = null
+    private var planCache = EpgPlan.EMPTY
+
+    /** The list's guide addresses in the order they are tried (worked out once per list and library). */
+    private fun epgPlan(config: PlaylistConfig, lib: Library?): EpgPlan {
+        val key = planFor
+        if (key == null || key.first !== config || key.second !== lib) {
+            planCache = EpgRepository.plan(config, lib)
+            planFor = config to lib
+        }
+        return planCache
+    }
     private var epgJob: Job? = null
     /** When the guide of a list was last fetched unasked: a failing address is not tried at every change. */
     private val epgTried = HashMap<String, Long>()
@@ -177,30 +193,30 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
                 if (config == null || lib == null) return@collectLatest
                 epg.load(config.id)
                 if (!prefs.enabled) return@collectLatest
-                val urls = EpgRepository.urls(config, lib).second
+                val plan = epgPlan(config, lib)
                 val now = System.currentTimeMillis()
-                if (urls.isEmpty() || epg.isFresh(config.id, urls, now)) return@collectLatest
+                if (plan.isEmpty() || epg.isFresh(config.id, plan.urls, now)) return@collectLatest
                 if (now - (epgTried[config.id] ?: 0L) < EPG_RETRY_MS) return@collectLatest
                 epgTried[config.id] = now
-                fetchGuide(config, lib.channels, urls)
+                fetchGuide(config, lib.channels, plan)
             }
         }
     }
 
-    /** Where the list in use gets its guide. */
-    fun epgOrigin(): EpgOrigin = playlist.value?.let { EpgRepository.urls(it, repo.fullLibrary.value).first } ?: EpgOrigin.NONE
+    /** Where the list in use can get its guide, in the order tried. */
+    fun epgOrigins(): List<EpgOrigin> = playlist.value?.let { epgPlan(it, repo.fullLibrary.value).origins }.orEmpty()
 
     /** "Şimdi yenile" in Settings › Rehber. */
     fun refreshGuide() {
         val config = playlist.value ?: return
         val lib = repo.fullLibrary.value ?: return
-        val urls = EpgRepository.urls(config, lib).second
-        if (urls.isNotEmpty()) fetchGuide(config, lib.channels, urls)
+        val plan = epgPlan(config, lib)
+        if (!plan.isEmpty()) fetchGuide(config, lib.channels, plan)
     }
 
-    private fun fetchGuide(config: PlaylistConfig, channels: List<Channel>, urls: List<String>) {
+    private fun fetchGuide(config: PlaylistConfig, channels: List<Channel>, plan: EpgPlan) {
         epgJob?.cancel()
-        epgJob = viewModelScope.launch { epg.refresh(config.id, urls, channels) }
+        epgJob = viewModelScope.launch { epg.refresh(config.id, plan, channels) }
     }
 
     fun saveEpgPrefs(prefs: EpgPrefs) {

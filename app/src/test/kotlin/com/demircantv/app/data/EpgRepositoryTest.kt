@@ -86,7 +86,7 @@ class EpgRepositoryTest {
         assertEquals("12. Bölüm", guide.next("ch:trt1.tr", now)?.subtitle)
         assertEquals(2, guide.programmes("ch:trt1.tr").size) // a week old: left out
         assertEquals("Maç Önü", guide.now("ch:atv", now)?.title)
-        assertEquals(EpgRepository.State.Done(2, cut = false), repo.state.value)
+        assertEquals(EpgRepository.State.Done(2, cut = false, EpgOrigin.LIST), repo.state.value)
         assertTrue(repo.isFresh("t1", listOf(url), now + 60_000))
 
         val again = repo()
@@ -123,20 +123,62 @@ class EpgRepositoryTest {
         val repo = repo()
         repo.load("t3")
         assertTrue(repo.refresh("t3", listOf(server.url("/cut.xml").toString()), channels, now))
-        assertEquals(EpgRepository.State.Done(1, cut = true), repo.state.value)
+        assertEquals(EpgRepository.State.Done(1, cut = true, EpgOrigin.LIST), repo.state.value)
     }
 
     @Test
-    fun theGuideAddressComesFromTheUserTheListOrThePanel() {
+    fun theGuideAddressComesFromTheUserTheListThePanelOrTheChannelAddresses() {
         val plain = PlaylistConfig("Liste", "http://h.invalid/list.m3u", SourceKind.URL, false)
         val withHeader = Library.EMPTY.copy(epgUrl = "http://a.invalid/1.xml, http://b.invalid/2.xml.gz")
-        assertEquals(EpgOrigin.LIST to listOf("http://a.invalid/1.xml", "http://b.invalid/2.xml.gz"), EpgRepository.urls(plain, withHeader))
-        assertEquals(EpgOrigin.NONE to emptyList<String>(), EpgRepository.urls(plain, Library.EMPTY))
+        assertEquals(listOf(EpgOrigin.LIST to listOf("http://a.invalid/1.xml", "http://b.invalid/2.xml.gz")), EpgRepository.plan(plain, withHeader).steps)
+        assertTrue(EpgRepository.plan(plain, Library.EMPTY).isEmpty())
         assertEquals(
-            EpgOrigin.CUSTOM to listOf("https://c.invalid/tv.xml"),
-            EpgRepository.urls(plain.copy(epgUrl = " https://c.invalid/tv.xml "), withHeader),
+            listOf(EpgOrigin.CUSTOM, EpgOrigin.LIST),
+            EpgRepository.plan(plain.copy(epgUrl = " https://c.invalid/tv.xml "), withHeader).origins,
         )
+        assertEquals("https://c.invalid/tv.xml", EpgRepository.plan(plain.copy(epgUrl = " https://c.invalid/tv.xml "), withHeader).urls.first())
         val panel = plain.copy(source = "http://h.invalid:8080/get.php?username=u&password=p&type=m3u_plus")
-        assertEquals(EpgOrigin.PANEL to listOf("http://h.invalid:8080/xmltv.php?username=u&password=p"), EpgRepository.urls(panel, Library.EMPTY))
+        assertEquals(listOf(EpgOrigin.PANEL to listOf("http://h.invalid:8080/xmltv.php?username=u&password=p")), EpgRepository.plan(panel, Library.EMPTY).steps)
+
+        // A list from a file, or from an address that is not get.php: the channels' own addresses name the panel.
+        val fromPanel = Library.EMPTY.copy(
+            channels = listOf(
+                Channel("ch:1", "TRT 1", "Ulusal", null, null, listOf(Source("http://p.invalid:8080/live/ad/sifre/1.ts", Quality.HD, "TRT 1"))),
+                Channel("ch:2", "ATV", "Ulusal", null, null, listOf(Source("http://p.invalid:8080/ad/sifre/2", Quality.HD, "ATV"))),
+            ),
+        )
+        val file = PlaylistConfig("Dosya", "content://x", SourceKind.FILE, false)
+        assertEquals(
+            listOf(EpgOrigin.FOUND to listOf("http://p.invalid:8080/xmltv.php?username=ad&password=sifre")),
+            EpgRepository.plan(file, fromPanel).steps,
+        )
+        // The same address twice is tried once.
+        val samePanel = plain.copy(source = "http://p.invalid:8080/get.php?username=ad&password=sifre")
+        assertEquals(listOf(EpgOrigin.PANEL), EpgRepository.plan(samePanel, fromPanel).origins)
+    }
+
+    @Test
+    fun whenOneSourceFailsTheNextIsTriedAndEachFailureIsNamed() = runBlocking {
+        server.enqueue(MockResponse.Builder().code(404).build())
+        server.enqueue(MockResponse.Builder().body(guideXml).build())
+        val bad = server.url("/live/ad/sifre/tv.xml").toString()
+        val good = server.url("/xmltv.php").toString()
+        val plan = EpgPlan(listOf(EpgOrigin.CUSTOM to listOf(bad), EpgOrigin.FOUND to listOf(good)))
+        val repo = repo()
+        repo.load("t4")
+        assertTrue(repo.refresh("t4", plan, channels, now))
+        assertEquals(EpgRepository.State.Done(2, cut = false, EpgOrigin.FOUND), repo.state.value)
+        assertEquals(EpgOrigin.FOUND, repo.origin.value)
+        assertEquals(EpgOrigin.FOUND, repo().also { it.load("t4") }.origin.value) // remembered with the saved guide
+
+        server.enqueue(MockResponse.Builder().code(403).build())
+        server.enqueue(MockResponse.Builder().body("""<tv><programme start="20270101200000 +0300" channel="başka"><title>A</title></programme></tv>""").build())
+        assertFalse(repo.refresh("t4", plan, channels, now))
+        val message = (repo.state.value as EpgRepository.State.Failed).message
+        assertEquals(
+            "Rehber alınamadı:\n• Senin eklediğin adres: indirilemedi: Sunucu 403 yanıtı verdi.\n• Kanal adreslerinden bulunan sağlayıcı rehberi (xmltv.php): kanallar bu listedekilerle eşleşmedi.",
+            message,
+        )
+        assertFalse("sifre" in message)
     }
 }

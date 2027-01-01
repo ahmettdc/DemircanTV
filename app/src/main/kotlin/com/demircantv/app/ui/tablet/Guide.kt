@@ -472,7 +472,7 @@ private fun GuideEmpty(vm: MainViewModel, enabled: Boolean, state: EpgRepository
                 Text(loadingText(state), color = Dtv.TextSoft, fontSize = 17.sp)
             }
             state is EpgRepository.State.Failed -> Text(state.message, color = Dtv.AccentText, fontSize = 17.sp)
-            vm.epgOrigin() == EpgOrigin.NONE -> Text(
+            vm.epgOrigins().isEmpty() -> Text(
                 "Bu liste bir rehber adresi vermiyor. Ayarlar › Rehber'e bir XMLTV adresi eklersen yayın akışı burada görünür.",
                 color = Dtv.TextSoft,
                 fontSize = 17.sp,
@@ -498,7 +498,8 @@ internal fun GuideSection(vm: MainViewModel) {
     val guide by vm.guide.collectAsStateWithLifecycle()
     val config by vm.playlist.collectAsStateWithLifecycle()
     val full by vm.fullLibrary.collectAsStateWithLifecycle()
-    val origin = remember(config, full) { vm.epgOrigin() }
+    val origins = remember(config, full) { vm.epgOrigins() }
+    val used by vm.epgUsedOrigin.collectAsStateWithLifecycle()
     Card {
         SwitchRow(
             "Yayın akışını göster",
@@ -522,18 +523,19 @@ internal fun GuideSection(vm: MainViewModel) {
                 )
             }
             Text(
-                when (origin) {
-                    EpgOrigin.CUSTOM -> "Kaynak: senin eklediğin adres."
-                    EpgOrigin.LIST -> "Kaynak: listenin içindeki rehber adresi."
-                    EpgOrigin.PANEL -> "Kaynak: sağlayıcının rehberi (xmltv.php)."
-                    EpgOrigin.NONE -> "Bu liste bir rehber adresi vermiyor; aşağıya bir adres ekleyebilirsin."
+                when {
+                    origins.isEmpty() -> "Bu liste bir rehber adresi vermiyor, kanal adreslerinden de bulunamadı; aşağıya bir adres ekleyebilirsin."
+                    !guide.isEmpty && used != EpgOrigin.NONE -> "Kaynak: ${used.label.replaceFirstChar { it.lowercase(Locale.forLanguageTag("tr")) }}." +
+                        if (origins.size > 1) " Sırayla denenenler: ${origins.joinToString(" → ") { it.label }}." else ""
+                    origins.size == 1 -> "Kaynak: ${origins[0].label.replaceFirstChar { it.lowercase(Locale.forLanguageTag("tr")) }}."
+                    else -> "Sırayla denenir: ${origins.joinToString(" → ") { it.label }}."
                 },
                 color = Dtv.Muted,
                 fontSize = 14.sp,
             )
             Button(
                 onClick = vm::refreshGuide,
-                enabled = origin != EpgOrigin.NONE && state !is EpgRepository.State.Loading,
+                enabled = origins.isNotEmpty() && state !is EpgRepository.State.Loading,
                 colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
             ) { Text("Şimdi yenile", fontWeight = FontWeight.ExtraBold) }
         }

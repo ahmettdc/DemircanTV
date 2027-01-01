@@ -166,6 +166,7 @@ private fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, b
             SettingsSection.PLAYER -> PlayerSection(vm)
             SettingsSection.PARENTAL -> ParentalSection(vm, lib)
             SettingsSection.LOOK -> LookSection(vm)
+            SettingsSection.BACKUP -> BackupSection(vm)
             SettingsSection.SYNC -> Card {
                 Text("TV ile eşitleme", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Text(
@@ -350,6 +351,30 @@ private fun PlayerSection(vm: MainViewModel) {
             "Ekran destekliyorsa 25 ya da 50 fps yayın takılmadan akar. Ekran kararması gerekiyorsa uydurulmaz.",
             prefs.matchFrameRate,
         ) { vm.savePlayerPrefs(prefs.copy(matchFrameRate = it)) }
+    }
+    Card {
+        Text("Tampon", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "Takılan yayınlarda “Takılmasın”: açılış birkaç saniye uzar, kesinti azalır." +
+                if (prefs.buffer != vm.startedBuffer) " Uygulama yeniden açılınca geçerli olur." else "",
+            color = Dtv.Muted,
+            fontSize = 15.sp,
+        )
+        Segmented(listOf("Hızlı başlasın", "Dengeli", "Takılmasın"), prefs.buffer, Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
+            vm.savePlayerPrefs(prefs.copy(buffer = it))
+        }
+    }
+    Card {
+        Text("Altyazı boyutu", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Segmented(listOf("Küçük", "Normal", "Büyük", "Çok büyük"), prefs.subtitleSize, Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
+            vm.savePlayerPrefs(prefs.copy(subtitleSize = it))
+        }
+        Divider()
+        Text("Altyazı arkası", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text("Açık renkli sahnelerde kutu daha kolay okunur.", color = Dtv.Muted, fontSize = 15.sp)
+        Segmented(listOf("Kenarlık", "Yarı saydam", "Siyah kutu"), prefs.subtitleBackground, Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
+            vm.savePlayerPrefs(prefs.copy(subtitleBackground = it))
+        }
     }
     Card {
         Text("Dokunma hareketleri", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)

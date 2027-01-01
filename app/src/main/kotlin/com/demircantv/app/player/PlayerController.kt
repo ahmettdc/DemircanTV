@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.OptIn
 import android.os.SystemClock
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -27,7 +28,11 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TeeDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -74,7 +79,13 @@ import java.util.concurrent.atomic.AtomicLong
  * The full 50 Hz switch for the TV comes in stage 2 (canvas screen 30).
  */
 @OptIn(UnstableApi::class)
-class PlayerController(context: Context, private val http: OkHttpClient, private val userAgent: String) {
+class PlayerController(
+    context: Context,
+    private val http: OkHttpClient,
+    private val userAgent: String,
+    /** Settings › Oynatıcı › Tampon, read at start: 0 quick start, 1 balanced, 2 fewer stalls. */
+    buffer: Int = 0,
+) {
 
     private val appContext = context.applicationContext
 
@@ -103,6 +114,8 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         val resumedFromMs: Long? = null,
         /** A film or episode that played to its end. */
         val ended: Boolean = false,
+        /** Films and series: playback speed (1 = normal). */
+        val speed: Float = 1f,
     ) {
         val active: Boolean get() = sourceCount > 0
     }
@@ -148,7 +161,11 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         val reasons: List<String> = emptyList(),
     )
 
+    /** Counted for "Teknik bilgi" since the current source started. */
+    private var droppedFrames = 0
+
     val player: ExoPlayer = ExoPlayer.Builder(appContext, Renderers(appContext))
+        .setLoadControl(loadControl(buffer))
         // Pauses for a call or another app's sound, and when headphones are unplugged or Bluetooth drops,
         // instead of carrying on through the loudspeaker.
         .setAudioAttributes(
@@ -237,6 +254,13 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     init {
+        player.addAnalyticsListener(
+            object : AnalyticsListener {
+                override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                    this@PlayerController.droppedFrames += droppedFrames
+                }
+            },
+        )
         player.addListener(
             object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -297,6 +321,8 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         failures.clear()
         failed.clear()
         manual = false
+        droppedFrames = 0
+        player.setPlaybackSpeed(1f)
         sideSubtitles.clear()
         pendingSubtitle = null
         pendingAudio = null
@@ -484,6 +510,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     private fun startSource(i: Int) {
         cancelPending()
         reconnects = 0
+        droppedFrames = 0
         index = i
         val source = sources[i]
         val path = source.url.substringBefore('?').lowercase()
@@ -631,6 +658,82 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     private fun typeText(): String = lastType?.substringBefore(';')?.trim()?.ifEmpty { null } ?: "türü yok"
 
     /** The tracks Media3 found, with codec and whether this device can play them: "avc 1920x1080, mp4a-latm". */
+    // ------------------------------------------------------------ speed, technical details
+
+    /** Films and series only: live plays at its own pace. */
+    fun setSpeed(speed: Float) {
+        if (_ui.value.isLive || sources.isEmpty()) return
+        val s = speed.coerceIn(0.25f, 3f)
+        player.setPlaybackSpeed(s)
+        _ui.update { it.copy(speed = s) }
+    }
+
+    /** What "Teknik bilgi" shows: the picture, the sound, the connection and the buffer. */
+    data class Stats(
+        val video: String?,
+        val audio: String?,
+        val bitrate: String?,
+        val connection: String?,
+        val bufferSeconds: Long,
+        val droppedFrames: Int,
+        val source: String?,
+    )
+
+    fun stats(): Stats {
+        val v = player.videoFormat
+        val a = player.audioFormat
+        val video = v?.let { f ->
+            listOfNotNull(
+                if (f.width > 0 && f.height > 0) "${f.width}×${f.height}" else null,
+                codecName(f.codecs ?: f.sampleMimeType),
+                f.frameRate.takeIf { it > 0 }?.let { "%.3g fps".format(Locale.ROOT, it) },
+            ).joinToString(" · ").ifEmpty { null }
+        }
+        val audio = a?.let { f ->
+            listOfNotNull(
+                codecName(f.codecs ?: f.sampleMimeType),
+                f.channelCount.takeIf { it > 0 }?.let { channelsLabel(it) },
+                f.sampleRate.takeIf { it > 0 }?.let { "${it / 1000} kHz" },
+            ).joinToString(" · ").ifEmpty { null }
+        }
+        val bitrate = (v?.bitrate ?: Format.NO_VALUE).takeIf { it > 0 }?.let { mbit(it.toLong()) }
+        val estimate = DefaultBandwidthMeter.getSingletonInstance(appContext).bitrateEstimate.takeIf { it > 0 }?.let(::mbit)
+        val ui = _ui.value
+        val source = sources.getOrNull(index)?.let { s ->
+            val host = runCatching { s.url.toUri().host }.getOrNull()
+            listOfNotNull(ui.sourceLabel.ifEmpty { null }, host).joinToString(" · ").ifEmpty { null }
+        }
+        return Stats(video, audio, bitrate, estimate, player.totalBufferedDuration / 1000, droppedFrames, source)
+    }
+
+    private fun mbit(bps: Long): String = "%.1f Mbit/sn".format(Locale.forLanguageTag("tr"), bps / 1_000_000.0)
+
+    private fun channelsLabel(n: Int): String = when (n) {
+        1 -> "mono"
+        2 -> "stereo"
+        6 -> "5.1"
+        8 -> "7.1"
+        else -> "$n kanal"
+    }
+
+    private fun codecName(codec: String?): String? {
+        val c = codec?.lowercase() ?: return null
+        return when {
+            c.startsWith("avc") || c.contains("h264") -> "H.264"
+            c.startsWith("hev") || c.startsWith("hvc") || c.contains("hevc") || c.contains("h265") -> "H.265"
+            c.startsWith("av01") || c.contains("av1") -> "AV1"
+            c.startsWith("vp09") || c.contains("vp9") -> "VP9"
+            c.contains("mpeg2") || c == "video/mpeg2" -> "MPEG-2"
+            c.startsWith("mp4a") || c.contains("aac") -> "AAC"
+            c.contains("eac3") || c.startsWith("ec-3") -> "E-AC3"
+            c.contains("ac3") || c.startsWith("ac-3") -> "AC3"
+            c.contains("dts") -> "DTS"
+            c.contains("mpeg") && c.startsWith("audio") -> "MP3"
+            c.contains("opus") -> "Opus"
+            else -> codec.substringAfter('/')
+        }
+    }
+
     // ------------------------------------------------------------ audio and subtitles
 
     fun selectAudio(id: String) = select(id, C.TRACK_TYPE_AUDIO)
@@ -992,4 +1095,15 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             )
         }
     }
+}
+
+/**
+ * How much is loaded before playback starts and after a stall. Quick start is Media3's own;
+ * the others wait longer at the start so that a slow server stalls less afterwards.
+ */
+@OptIn(UnstableApi::class)
+private fun loadControl(level: Int): LoadControl = when (level) {
+    1 -> DefaultLoadControl.Builder().setBufferDurationsMs(50_000, 90_000, 5_000, 10_000).build()
+    2 -> DefaultLoadControl.Builder().setBufferDurationsMs(90_000, 180_000, 10_000, 20_000).build()
+    else -> DefaultLoadControl()
 }

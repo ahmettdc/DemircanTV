@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +52,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import coil3.compose.AsyncImage
 import com.demircantv.app.ui.theme.Dtv
 
@@ -65,6 +68,7 @@ import com.demircantv.app.ui.theme.Dtv
 @Composable
 fun VideoSurface(player: Player, modifier: Modifier = Modifier, fill: Boolean = false) {
     val view = LocalView.current
+    val look = LocalSubtitleLook.current
     // The screen stays on while something plays or loads, not while paused or showing an error.
     DisposableEffect(player) {
         fun awake() = player.playWhenReady && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
@@ -92,11 +96,33 @@ fun VideoSurface(player: Player, modifier: Modifier = Modifier, fill: Boolean = 
         update = {
             it.player = player
             it.resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+            it.subtitleView?.applyLook(look)
         },
         onRelease = { it.player = null },
         modifier = modifier,
     )
 }
+
+/** Settings › Oynatıcı: subtitle size (0–3) and what is behind it (0 outline, 1 half box, 2 black box). */
+data class SubtitleLook(val size: Int = 1, val background: Int = 0)
+
+val LocalSubtitleLook = compositionLocalOf { SubtitleLook() }
+
+@OptIn(UnstableApi::class)
+private fun SubtitleView.applyLook(look: SubtitleLook) {
+    // The size chosen here wins over sizes written into a file; colours and positions stay.
+    setApplyEmbeddedFontSizes(false)
+    setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * SUBTITLE_SCALES[look.size.coerceIn(0, 3)])
+    val box = when (look.background) {
+        1 -> 0x99000000.toInt()
+        2 -> android.graphics.Color.BLACK
+        else -> android.graphics.Color.TRANSPARENT
+    }
+    val edge = if (look.background == 0) CaptionStyleCompat.EDGE_TYPE_OUTLINE else CaptionStyleCompat.EDGE_TYPE_NONE
+    setStyle(CaptionStyleCompat(android.graphics.Color.WHITE, box, android.graphics.Color.TRANSPARENT, edge, android.graphics.Color.BLACK, null))
+}
+
+private val SUBTITLE_SCALES = floatArrayOf(0.8f, 1f, 1.3f, 1.7f)
 
 /** Hides the status and navigation bars while it is on screen (full-screen player). */
 @Composable

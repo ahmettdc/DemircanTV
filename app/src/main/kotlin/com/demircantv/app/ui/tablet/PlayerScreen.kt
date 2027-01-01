@@ -46,6 +46,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -244,6 +246,8 @@ fun PlayerScreen(vm: MainViewModel) {
 
         feedback?.let { FeedbackPill(it, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 88.dp)) }
 
+        if (vm.statsOn && !locked) StatsOverlay(vm, Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(start = 16.dp, top = 84.dp))
+
         AnimatedVisibility(controls && !locked, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             Controls(
                 vm = vm,
@@ -389,9 +393,7 @@ private fun Controls(
                 vm.fillVideo = !vm.fillVideo
                 onPoke()
             }
-            RoundIcon(R.drawable.ic_bedtime, "Uyku zamanlayıcısı") { vm.sleepDialogOpen = true }
             RoundIcon(R.drawable.ic_lock, "Ekranı kilitle", onLock)
-            RoundIcon(R.drawable.ic_help, "Dokunma hareketleri", onHelp)
             if (ui.isLive) {
                 // The channel watched before: pressed again, back here (TV remotes' "last channel").
                 val before = remember(vm.currentChannelId, vm.recentChannels.collectAsStateWithLifecycle().value) { vm.previousChannel() }
@@ -400,6 +402,7 @@ private fun Controls(
                 RoundIcon(R.drawable.ic_skip_previous, "Önceki kanal") { vm.zap(-1) }
                 RoundIcon(R.drawable.ic_skip_next, "Sonraki kanal") { vm.zap(1) }
             }
+            MoreMenu(vm, onPoke, onHelp)
         }
 
         if (ui.error == null) {
@@ -431,6 +434,67 @@ private fun Controls(
                 if (!ui.isLive) SkipButton(forward = true) { vm.player.seekBy(SKIP_MS); onPoke() }
             }
             if (!ui.isLive) TimeBar(vm, onPoke, Modifier.align(Alignment.BottomCenter))
+        }
+    }
+}
+
+/** Less used: the sleep timer, technical details, the gesture guide. */
+@Composable
+private fun MoreMenu(vm: MainViewModel, onPoke: () -> Unit, onHelp: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        RoundIcon(R.drawable.ic_more_vert, "Diğer seçenekler") { open = true; onPoke() }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Dtv.Panel) {
+            @Composable
+            fun item(@DrawableRes icon: Int, text: String, action: () -> Unit) = DropdownMenuItem(
+                text = { Text(text, color = Color.White, fontSize = 16.sp) },
+                leadingIcon = { Icon(painterResource(icon), contentDescription = null, tint = Dtv.TextSoft) },
+                onClick = {
+                    open = false
+                    action()
+                },
+                modifier = Modifier.heightIn(min = 52.dp),
+            )
+            item(R.drawable.ic_bedtime, "Uyku zamanlayıcısı") { vm.sleepDialogOpen = true }
+            item(R.drawable.ic_info, if (vm.statsOn) "Teknik bilgiyi gizle" else "Teknik bilgi") { vm.statsOn = !vm.statsOn }
+            item(R.drawable.ic_help, "Dokunma hareketleri", onHelp)
+        }
+    }
+}
+
+/** Resolution, codecs, bitrate, buffer and the source, refreshed every second; stays while the controls hide. */
+@Composable
+private fun StatsOverlay(vm: MainViewModel, modifier: Modifier) {
+    var stats by remember { mutableStateOf(vm.player.stats()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            stats = vm.player.stats()
+            delay(1_000)
+        }
+    }
+    val rows = listOfNotNull(
+        stats.video?.let { "Görüntü" to it },
+        stats.audio?.let { "Ses" to it },
+        stats.bitrate?.let { "Yayın hızı" to it },
+        stats.connection?.let { "Hız tahmini" to it },
+        "Tampon" to "${stats.bufferSeconds} sn",
+        "Düşen kare" to stats.droppedFrames.toString(),
+        stats.source?.let { "Kaynak" to it },
+    )
+    Column(
+        modifier = modifier
+            .widthIn(max = 420.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xB3000000))
+            .clickable(onClickLabel = "Teknik bilgiyi gizle") { vm.statsOn = false }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        rows.forEach { (label, value) ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(label, color = Dtv.Muted, fontSize = 13.sp, modifier = Modifier.width(90.dp))
+                Text(value, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }

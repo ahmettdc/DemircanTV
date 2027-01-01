@@ -4,13 +4,16 @@ import java.io.IOException
 import java.io.File
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import com.demircantv.core.util.SubtitleShift
 import com.demircantv.core.util.SubtitleText
 import androidx.media3.common.MimeTypes
 import android.provider.OpenableColumns
 import android.net.Uri
+import androidx.core.content.edit
 import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -30,6 +33,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import androidx.lifecycle.viewModelScope
 import com.demircantv.app.DemircanApp
+import com.demircantv.app.BuildConfig
+import com.demircantv.app.data.Backup
 import com.demircantv.app.data.ImportState
 import com.demircantv.app.data.PlaylistConfig
 import com.demircantv.app.data.SourceKind
@@ -74,9 +79,10 @@ enum class HomeTab { LIVE, MOVIES, SERIES, SETTINGS }
 enum class SettingsSection(val title: String, val subtitle: String) {
     LISTS("Listeler", "Listeler, yenileme"),
     GROUPS("Kategoriler", "Kendi kategorilerin, gizleme"),
-    PLAYER("Oynatıcı", "Devam, kaynak geçişi, kare hızı"),
+    PLAYER("Oynatıcı", "Devam, tampon, altyazı görünümü"),
     PARENTAL("Ebeveyn kilidi", "PIN ile kategori kilitle"),
     LOOK("Görünüm", "Kanal numaraları, liste yoğunluğu"),
+    BACKUP("Yedek", "Ayarları dosyaya kaydet, geri yükle"),
     SYNC("Eşitleme", "TV ile · 2. aşama"),
     ABOUT("Hakkında", "Sürüm ve otomatik güncelleme"),
 }
@@ -91,7 +97,11 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     private val settings = container.settings
     private val repo = container.playlists
 
-    val player = PlayerController(app, container.http, container.userAgent)
+    /** The buffer is chosen when the player is made, so its setting is kept where it can be read at once. */
+    private val boot = app.getSharedPreferences(BOOT_PREFS, android.content.Context.MODE_PRIVATE)
+    val player = PlayerController(app, container.http, container.userAgent, buffer = boot.getInt(KEY_BUFFER, 0))
+    /** The buffer the player was made with: a different choice in Settings waits for the next start. */
+    val startedBuffer: Int = boot.getInt(KEY_BUFFER, 0)
 
     /** The connection test's report while it is open; null when closed. */
     data class TestReport(val lines: List<String>, val running: Boolean)
@@ -226,6 +236,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             playerPrefs.collect { prefs ->
                 player.autoFailover = prefs.autoFailover
                 player.matchFrameRate(prefs.matchFrameRate)
+                if (boot.getInt(KEY_BUFFER, 0) != prefs.buffer) boot.edit { putInt(KEY_BUFFER, prefs.buffer) }
             }
         }
         viewModelScope.launch {
@@ -482,21 +493,14 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
                         out.toByteArray()
                     } ?: throw IOException("Dosya açılamadı.")
                     val prepared = SubtitleText.prepare(bytes, name)
-                    val dir = File(app.cacheDir, SUBTITLE_DIR).apply { mkdirs() }
-                    val file = File(dir, "${System.currentTimeMillis()}.${prepared.format.extension}")
-                    file.writeText(prepared.text)
-                    val mime = when (prepared.format) {
-                        SubtitleText.Format.SRT -> MimeTypes.APPLICATION_SUBRIP
-                        SubtitleText.Format.VTT -> MimeTypes.TEXT_VTT
-                        SubtitleText.Format.SSA -> MimeTypes.TEXT_SSA
-                        SubtitleText.Format.TTML -> MimeTypes.APPLICATION_TTML
-                    }
-                    PlayerController.SideSubtitle(file, mime, name.substringBeforeLast('.').ifEmpty { name })
+                    SideFile(prepared.text, prepared.format, name.substringBeforeLast('.').ifEmpty { name })
                 }
             }
             subtitleBusy = false
             result.onSuccess {
-                player.addSubtitle(it)
+                sideFile = it
+                subtitleOffsetMs = 0
+                writeSide(it, 0)
                 tracksOpen = false
             }.onFailure { e ->
                 subtitleError = when (e) {
@@ -508,7 +512,162 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         }
     }
 
+    /** The last subtitle file added, as read (before any shift), for "Altyazı zamanlaması". */
+    private data class SideFile(val text: String, val format: SubtitleText.Format, val label: String)
+
+    private var sideFile: SideFile? = null
+    /** How far the added subtitle file is moved (positive: later). */
+    var subtitleOffsetMs by mutableLongStateOf(0L)
+        private set
+    private var shiftJob: Job? = null
+
+    /** A subtitle file was added whose timing can be moved. */
+    val canShiftSubtitle: Boolean get() = sideFile?.let { SubtitleShift.canShift(it.format) } == true
+
+    /** Moves the added subtitle file by [deltaMs]; null puts it back. Taps close together reload once. */
+    fun shiftSubtitle(deltaMs: Long?) {
+        val side = sideFile ?: return
+        subtitleOffsetMs = if (deltaMs == null) 0 else (subtitleOffsetMs + deltaMs).coerceIn(-MAX_SHIFT_MS, MAX_SHIFT_MS)
+        shiftJob?.cancel()
+        shiftJob = viewModelScope.launch {
+            delay(SHIFT_SETTLE_MS)
+            writeSide(side, subtitleOffsetMs)
+        }
+    }
+
+    /** Writes the subtitle file, moved by [offsetMs], and gives it to the player (which starts again where it was). */
+    private suspend fun writeSide(side: SideFile, offsetMs: Long) {
+        val app = getApplication<Application>()
+        val subtitle = withContext(Dispatchers.IO) {
+            val dir = File(app.cacheDir, SUBTITLE_DIR).apply { mkdirs() }
+            val file = File(dir, "${System.currentTimeMillis()}.${side.format.extension}")
+            file.writeText(SubtitleShift.shift(side.text, side.format, offsetMs))
+            val mime = when (side.format) {
+                SubtitleText.Format.SRT -> MimeTypes.APPLICATION_SUBRIP
+                SubtitleText.Format.VTT -> MimeTypes.TEXT_VTT
+                SubtitleText.Format.SSA -> MimeTypes.TEXT_SSA
+                SubtitleText.Format.TTML -> MimeTypes.APPLICATION_TTML
+            }
+            PlayerController.SideSubtitle(file, mime, side.label)
+        }
+        if (sideFile == side) player.addSubtitle(subtitle)
+    }
+
+    // ---------------------------------------------------------------- backup
+
+    private val backup = Backup(settings)
+    /** What the last backup or restore did, for Settings › Yedek. */
+    var backupNote by mutableStateOf<String?>(null)
+        private set
+    var backupBusy by mutableStateOf(false)
+        private set
+    /** A backup file read and waiting for "Geri yükle". */
+    var restoreCandidate by mutableStateOf<Backup.Summary?>(null)
+        private set
+    private var restoreParsed: Backup.Parsed? = null
+    var restoreError by mutableStateOf<String?>(null)
+        private set
+
+    /** Writes the backup file. [password] null leaves the lists and the PIN out of it. */
+    fun exportBackup(uri: Uri, password: String?) {
+        val app = getApplication<Application>()
+        backupBusy = true
+        backupNote = null
+        viewModelScope.launch {
+            val result = runCatching {
+                // Turning the password into a key takes a moment on purpose: off the main thread.
+                val text = withContext(Dispatchers.Default) { backup.write(BuildConfig.VERSION_NAME, password?.toCharArray()) }
+                withContext(Dispatchers.IO) {
+                    app.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) } ?: throw IOException("Dosya açılamadı.")
+                }
+            }
+            backupBusy = false
+            backupNote = result.fold(
+                { if (password == null) "Yedek kaydedildi. Listeler ve PIN yedekte yok." else "Yedek kaydedildi, listeler şifreli." },
+                { "Yedek kaydedilemedi: ${it.message ?: "bilinmeyen hata"}" },
+            )
+        }
+    }
+
+    /** Reads a backup file and shows what it holds before anything changes. */
+    fun readBackup(uri: Uri) {
+        val app = getApplication<Application>()
+        backupNote = null
+        restoreError = null
+        viewModelScope.launch {
+            val result = runCatching {
+                val text = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            if (out.size() > MAX_BACKUP_BYTES) throw Backup.BadBackupException("Dosya bir yedek için fazla büyük.")
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    } ?: throw IOException("Dosya açılamadı.")
+                }
+                backup.parse(text)
+            }
+            result.onSuccess {
+                restoreParsed = it
+                restoreCandidate = it.summary
+            }.onFailure { e ->
+                backupNote = when (e) {
+                    is Backup.BadBackupException -> e.message
+                    is SecurityException -> "Dosyayı okuma izni yok."
+                    else -> "Yedek okunamadı: ${e.message ?: "bilinmeyen hata"}"
+                }
+            }
+        }
+    }
+
+    fun cancelRestore() {
+        restoreParsed = null
+        restoreCandidate = null
+        restoreError = null
+    }
+
+    /**
+     * Puts the backup in place of this device's settings. [password] also brings back the lists
+     * and the PIN; a device with a PIN asks for it first.
+     */
+    fun restoreBackup(password: String?) {
+        val parsed = restoreParsed ?: return
+        requirePin("Yedeği geri yüklemek için PIN gir.") {
+            backupBusy = true
+            restoreError = null
+            viewModelScope.launch {
+                val before = settings.playlist.first()
+                val result = runCatching { withContext(Dispatchers.Default) { backup.restore(parsed, password?.toCharArray()) } }
+                backupBusy = false
+                val ok = result.getOrElse { e ->
+                    restoreError = e.message ?: "Yedek geri yüklenemedi."
+                    return@launch
+                }
+                if (!ok) {
+                    restoreError = "Şifre yanlış."
+                    return@launch
+                }
+                cancelRestore()
+                // Categories live here as well as in the settings; the rest follows the settings by itself.
+                settings.categories.first().let { repo.applyCategories(it); edits.value = it }
+                backupNote = "Yedek geri yüklendi."
+                val now = settings.playlist.first()
+                if (now != null && (now.id != before?.id || now.source != before.source || now.kind != before.kind)) activate(now, keepPrevious = false)
+            }
+        }
+    }
+
+    /** "Teknik bilgi" over the full-screen picture. */
+    var statsOn by mutableStateOf(false)
+
     private fun clearSubtitleFiles() {
+        sideFile = null
+        subtitleOffsetMs = 0
+        shiftJob?.cancel()
         val dir = File(getApplication<Application>().cacheDir, SUBTITLE_DIR)
         viewModelScope.launch(Dispatchers.IO) { dir.deleteRecursively() }
     }
@@ -1148,10 +1307,15 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         /** The live list's "Son izlenenler". */
         const val RECENT_GROUP = "\u0000recent"
         private const val SLEEP_WARNING_MS = 60_000L
+        private const val MAX_SHIFT_MS = 60_000L
+        private const val MAX_BACKUP_BYTES = 8 * 1024 * 1024
+        private const val SHIFT_SETTLE_MS = 700L
         private const val UPDATE_EVERY_MS = 20 * 60 * 60 * 1000L
         private const val UPDATE_LOOK_MS = 60 * 60 * 1000L
         private const val SUBTITLE_DIR = "subtitles"
         private const val KEY_TAB = "tab"
+        private const val BOOT_PREFS = "player_boot"
+        private const val KEY_BUFFER = "buffer"
         private const val KEY_LIVE_GROUP = "live_group"
         private const val KEY_SERIES = "series"
         private const val KEY_MOVIE = "movie"

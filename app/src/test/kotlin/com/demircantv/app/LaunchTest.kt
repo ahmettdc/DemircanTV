@@ -409,6 +409,43 @@ class LaunchTest {
     }
 
     @Test
+    fun backupAndPlayerChoicesInSettings() {
+        waitFor("Liste ekle")
+        loadSample()
+        compose.onNodeWithText("Ayarlar").performClick()
+        compose.onNodeWithText("Yedek").performClick()
+        waitFor("Yedek dosyası oluştur")
+        compose.onNodeWithText("Yedek dosyası oluştur").assertIsEnabled()
+        compose.onNodeWithText("Listeleri ve PIN'i de ekle").performClick()
+        waitFor("Şifre (tekrar)")
+        compose.onNodeWithText("Yedek dosyası oluştur").assertIsNotEnabled()
+        compose.onNodeWithText("Yedek şifresi (en az 6 karakter)").performTextInput("parola1")
+        compose.onNodeWithText("Şifre (tekrar)").performTextInput("parola2")
+        waitFor("İki şifre aynı değil.")
+        compose.onNodeWithText("Yedek dosyası oluştur").assertIsNotEnabled()
+        shot("17-yedek")
+
+        compose.onNodeWithText("Oynatıcı").performClick()
+        waitFor("Altyazı boyutu")
+        shot("17-oynatici-ayarlari-2")
+    }
+
+    @Test
+    fun theTechnicalDetailsShowOverThePicture() {
+        waitFor("Liste ekle")
+        loadSample()
+        compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }, fullscreen = true) }
+        dismissGestureHelp()
+        waitFor("Diğer seçenekler", description = true)
+        compose.onNodeWithContentDescription("Diğer seçenekler").performClick()
+        waitFor("Teknik bilgi")
+        compose.onNodeWithText("Teknik bilgi").performClick()
+        waitFor("Düşen kare")
+        shot("21-teknik-bilgi")
+        compose.runOnUiThread { vm.statsOn = false }
+    }
+
+    @Test
     fun largeTextGrowsTheRowsInsteadOfCuttingThem() {
         waitFor("Liste ekle")
         loadSample()

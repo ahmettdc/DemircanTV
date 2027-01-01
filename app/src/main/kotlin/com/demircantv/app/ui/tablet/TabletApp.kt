@@ -23,6 +23,15 @@ import com.demircantv.app.ui.theme.Dtv
 /** Touch UI for the tablet (stage 1). The remote-control UI for the TV comes in stage 2. */
 @Composable
 fun TabletApp(vm: MainViewModel) {
+    val prefs by vm.playerPrefs.collectAsStateWithLifecycle()
+    // Every picture (full screen, under the list, small, picture in picture) shows subtitles the same way.
+    CompositionLocalProvider(LocalSubtitleLook provides SubtitleLook(prefs.subtitleSize, prefs.subtitleBackground)) {
+        TabletContent(vm)
+    }
+}
+
+@Composable
+private fun TabletContent(vm: MainViewModel) {
     if (vm.inPictureInPicture) {
         // The small window over other apps: the picture alone.
         Box(Modifier.fillMaxSize().background(Color.Black)) { VideoSurface(vm.player.player, Modifier.fillMaxSize()) }

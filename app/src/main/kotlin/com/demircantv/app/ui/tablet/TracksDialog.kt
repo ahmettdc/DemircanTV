@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -21,12 +22,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,6 +73,7 @@ fun TracksDialog(vm: MainViewModel) {
             Option("Kapalı", "", selected = ui.subtitlesOff) { vm.player.selectSubtitle(null) }
             ui.subtitles.forEach { track -> TrackRow(track) { vm.player.selectSubtitle(track.id) } }
             if (ui.subtitles.isEmpty()) Note("Dosyanın içinde altyazı yok.")
+            if (!ui.isLive && vm.canShiftSubtitle) SubtitleTiming(vm)
 
             if (!ui.isLive) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -82,11 +86,54 @@ fun TracksDialog(vm: MainViewModel) {
                 }
                 Note(".srt, .vtt, .ass veya .ttml. Türkçe karakterleri bozuk görünen (Windows-1254) dosyalar düzeltilir.")
                 vm.subtitleError?.let { Text(it, color = Dtv.AccentText, fontSize = 15.sp) }
+
+                Heading("Oynatma hızı")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SPEEDS.forEach { s ->
+                        val on = kotlin.math.abs(ui.speed - s) < 0.01f
+                        Text(
+                            speedLabel(s),
+                            color = if (on) Dtv.OnAccent else Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(if (on) Dtv.Accent else Dtv.Ground)
+                                .clickable(role = Role.RadioButton) { vm.player.setSpeed(s) }
+                                .padding(horizontal = 18.dp, vertical = 13.dp),
+                        )
+                    }
+                }
             }
             OutlinedButton(onClick = vm::closeTracks) { Text("Kapat") }
         }
     }
 }
+
+private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+
+private fun speedLabel(s: Float): String = if (s == 1f) "Normal" else "${s.toString().trimEnd('0').trimEnd('.').replace('.', ',')}×"
+
+/** Moves an added subtitle file that runs ahead of or behind the speech. */
+@Composable
+private fun SubtitleTiming(vm: MainViewModel) {
+    val ms = vm.subtitleOffsetMs
+    val shown = when {
+        ms == 0L -> "zamanında"
+        else -> (if (ms > 0) "+" else "−") + "%.1f sn".format(java.util.Locale.forLanguageTag("tr"), kotlin.math.abs(ms) / 1000.0)
+    }
+    Heading("Eklenen altyazının zamanı")
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedButton(onClick = { vm.shiftSubtitle(-SHIFT_STEP_MS) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("−0,5 sn") }
+        Text(shown, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.widthIn(min = 92.dp))
+        OutlinedButton(onClick = { vm.shiftSubtitle(SHIFT_STEP_MS) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("+0,5 sn") }
+        if (ms != 0L) TextButton(onClick = { vm.shiftSubtitle(null) }) { Text("Sıfırla", color = Dtv.AccentText) }
+    }
+    Note("Yazı konuşmadan önce çıkıyorsa +, sonra çıkıyorsa − yap.")
+}
+
+private const val SHIFT_STEP_MS = 500L
 
 @Composable
 private fun Heading(text: String) {

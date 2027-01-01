@@ -3,6 +3,9 @@ package com.demircantv.app.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -15,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -67,6 +71,14 @@ data class PlaylistConfig(
     }
 }
 
+/** Kept out of the open part of a backup: sealed (lists, PIN) or this device's own. */
+internal val NOT_IN_BACKUP = setOf(
+    "playlists_enc", "active_playlist",
+    "playlist_name", "playlist_source_enc", "playlist_is_file", "playlist_kind", "refresh_on_start",
+    "parental_pin", "parental_locked", "parental_hide",
+    "update_checked_at", "gestures_seen",
+)
+
 /** Settings › Ebeveyn kilidi. */
 data class ParentalPrefs(
     /** "salt:hash" of the PIN (see [com.demircantv.core.library.PinCode]); null: no PIN. */
@@ -97,6 +109,12 @@ data class PlayerPrefs(
     val autoFailover: Boolean = true,
     /** The screen follows the video's frame rate when it can do so without a blank. */
     val matchFrameRate: Boolean = true,
+    /** 0 quick start, 1 balanced, 2 fewer stalls; takes effect at the next start of the app. */
+    val buffer: Int = 0,
+    /** Subtitle size: 0 small, 1 normal, 2 large, 3 very large. */
+    val subtitleSize: Int = 1,
+    /** Behind the subtitle: 0 an outline only, 1 a half-see-through box, 2 a black box. */
+    val subtitleBackground: Int = 0,
 )
 
 /** Settings › Görünüm. */
@@ -147,6 +165,9 @@ class SettingsStore(private val context: Context) {
         val resume = booleanPreferencesKey("resume_vod")
         val autoFailover = booleanPreferencesKey("auto_failover")
         val matchFrameRate = booleanPreferencesKey("match_frame_rate")
+        val buffer = intPreferencesKey("player_buffer")
+        val subtitleSize = intPreferencesKey("subtitle_size")
+        val subtitleBackground = intPreferencesKey("subtitle_background")
         val channelNumbers = booleanPreferencesKey("channel_numbers")
         val dense = booleanPreferencesKey("dense_list")
         val startChooser = booleanPreferencesKey("start_chooser")
@@ -247,6 +268,9 @@ class SettingsStore(private val context: Context) {
             resume = p[Keys.resume] ?: true,
             autoFailover = p[Keys.autoFailover] ?: true,
             matchFrameRate = p[Keys.matchFrameRate] ?: true,
+            buffer = (p[Keys.buffer] ?: 0).coerceIn(0, 2),
+            subtitleSize = (p[Keys.subtitleSize] ?: 1).coerceIn(0, 3),
+            subtitleBackground = (p[Keys.subtitleBackground] ?: 0).coerceIn(0, 2),
         )
     }.distinctUntilChanged()
 
@@ -255,6 +279,9 @@ class SettingsStore(private val context: Context) {
             it[Keys.resume] = prefs.resume
             it[Keys.autoFailover] = prefs.autoFailover
             it[Keys.matchFrameRate] = prefs.matchFrameRate
+            it[Keys.buffer] = prefs.buffer
+            it[Keys.subtitleSize] = prefs.subtitleSize
+            it[Keys.subtitleBackground] = prefs.subtitleBackground
         }
     }
 
@@ -413,6 +440,73 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    // ---------------------------------------------------------------- backup
+
+    /**
+     * Every setting for a backup file, by key name. Not in it: the lists, the PIN and its locks
+     * (those go in the file's sealed part, see [backupSecrets]), nor what belongs to this device.
+     */
+    suspend fun backupValues(): Map<String, Any> =
+        context.dataStore.data.first().asMap().mapKeys { it.key.name }.filterKeys { it !in NOT_IN_BACKUP }
+
+    /**
+     * The sealed part of a backup: the lists and which one is in use, the PIN and its locks. Lists
+     * from a file stay behind: the file is on this device only.
+     */
+    suspend fun backupSecrets(): JSONObject {
+        val p = context.dataStore.data.first()
+        val raw = RawLists(p[Keys.playlists], p[Keys.activePlaylist], legacy(p))
+        val lists = raw.decode().filterNot { it.isFile }
+        return JSONObject()
+            .put("lists", JSONArray(encode(lists)))
+            .put("active", raw.active?.takeIf { id -> lists.any { it.id == id } } ?: JSONObject.NULL)
+            .put("pin", p[Keys.pinHash] ?: JSONObject.NULL)
+            .put("locked", JSONArray(p[Keys.lockedGroups].orEmpty().toList()))
+            .put("hide", p[Keys.hideLocked] ?: false)
+    }
+
+    /**
+     * Puts a backup's settings in place of this device's. The lists, the PIN and its locks change
+     * only with [secrets] (the file's sealed part, opened with its password): its lists are added,
+     * replacing lists with the same id.
+     */
+    suspend fun restore(values: Map<String, Any>, secrets: JSONObject?) {
+        context.dataStore.edit { p ->
+            p.asMap().keys.filter { it.name !in NOT_IN_BACKUP }.forEach { p.remove(it) }
+            values.forEach { (name, value) ->
+                if (name in NOT_IN_BACKUP) return@forEach
+                @Suppress("UNCHECKED_CAST")
+                when (value) {
+                    is Boolean -> p[booleanPreferencesKey(name)] = value
+                    is Int -> p[intPreferencesKey(name)] = value
+                    is Long -> p[longPreferencesKey(name)] = value
+                    is Float -> p[floatPreferencesKey(name)] = value
+                    is Double -> p[doublePreferencesKey(name)] = value
+                    is String -> p[stringPreferencesKey(name)] = value
+                    is Set<*> -> p[stringSetPreferencesKey(name)] = value.filterIsInstance<String>().toSet()
+                }
+            }
+            if (secrets == null) return@edit
+            val pin = secrets.optString("pin").takeIf { secrets.has("pin") && !secrets.isNull("pin") && it.contains(':') }
+            if (pin != null) p[Keys.pinHash] = pin else p.remove(Keys.pinHash)
+            val locked = secrets.optJSONArray("locked")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() } }.orEmpty()
+            if (pin != null && locked.isNotEmpty()) p[Keys.lockedGroups] = locked.toSet() else p.remove(Keys.lockedGroups)
+            p[Keys.hideLocked] = pin != null && secrets.optBoolean("hide", false)
+
+            val raw = RawLists(p[Keys.playlists], p[Keys.activePlaylist], legacy(p))
+            val before = raw.decode()
+            val incoming = listsFromJson(secrets.optJSONArray("lists")?.toString() ?: "[]").filterNot { it.isFile }
+            if (incoming.isEmpty()) return@edit
+            val all = before.filterNot { b -> incoming.any { it.id == b.id } } + incoming
+            p[Keys.playlists] = box.encrypt(encode(all))
+            val wanted = secrets.optString("active").takeIf { id -> !secrets.isNull("active") && all.any { it.id == id } }
+            p[Keys.activePlaylist] = wanted ?: raw.active?.takeIf { id -> all.any { it.id == id } } ?: all.first().id
+            listOf(Keys.playlistName, Keys.playlistSource, Keys.playlistKind).forEach { p.remove(it) }
+            p.remove(Keys.playlistIsFile)
+            p.remove(Keys.refreshOnStart)
+        }
+    }
+
     suspend fun toggleFavorite(channelId: String) {
         context.dataStore.edit {
             val current = it[Keys.favorites] ?: emptySet()
@@ -439,6 +533,10 @@ class SettingsStore(private val context: Context) {
     private fun RawLists.decode(): List<PlaylistConfig> {
         val sealed = encrypted ?: return listOfNotNull(legacy.toPlaylist())
         val json = runCatching { box.decrypt(sealed) }.getOrNull() ?: return emptyList()
+        return listsFromJson(json)
+    }
+
+    private fun listsFromJson(json: String): List<PlaylistConfig> {
         return runCatching {
             val array = JSONArray(json)
             (0 until array.length()).mapNotNull { i ->

@@ -46,6 +46,16 @@ class EpgMatcher(channels: List<Channel>) {
         for ((id, names) in pending) resolved[id] = byNames(names + id)
     }
 
+    /**
+     * A `<channel>` element that came after the programmes began (some guides put them anywhere):
+     * its names match from now on, unless its id has already found channels.
+     */
+    fun add(id: String, names: List<String>) {
+        if (resolved[id]?.isNotEmpty() == true) return
+        val hit = byTvgId[id.lowercase()]
+        resolved[id] = hit?.also { h -> h.mapTo(matched) { it.channelId } } ?: byNames(names + id)
+    }
+
     /** The channels a programme's channel attribute points to. */
     fun targets(epgId: String): List<Target> = resolved.getOrPut(epgId) {
         byTvgId[epgId.lowercase()]?.also { hit -> hit.mapTo(matched) { it.channelId } } ?: byNames(listOf(epgId))

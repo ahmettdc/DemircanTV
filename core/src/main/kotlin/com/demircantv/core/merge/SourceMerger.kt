@@ -100,7 +100,8 @@ object SourceMerger {
                 .sortedByDescending { it.quality.rank } // stable: list order inside one quality
             val split = splitKeys.isNotEmpty() && idx.size == 1 && SourceKey.of(first.url) in splitKeys
             // A split-off source keeps its own id wherever it sits in the list, and says what it is.
-            val baseId = if (split) "$SPLIT_PREFIX${SourceKey.of(first.url)}" else "ch:" + (idKey(first) ?: nameKeys[idx.first()].ifEmpty { first.url })
+            // A name of symbols only leaves the address: its hash, never the address (it may carry the login).
+            val baseId = if (split) "$SPLIT_PREFIX${SourceKey.of(first.url)}" else "ch:" + (idKey(first) ?: nameKeys[idx.first()].ifEmpty { "u:" + SourceKey.of(first.url) })
             var id = baseId
             var n = 2
             while (!usedIds.add(id)) id = "$baseId#${n++}"

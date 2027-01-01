@@ -11,8 +11,11 @@ object Redact {
     /** http://user:pass@host/… */
     private val USER_INFO = Regex("""(?<=://)[^/@\s]+@""")
 
-    /** ?username=…&password=…&token=… */
-    private val QUERY_SECRET = Regex("""(?i)([?&](?:username|user|password|pass|pwd|token|key|auth|apikey)=)[^&#\s]*""")
+    /**
+     * ?username=…&password=…&token=…: every parameter whose name speaks of a user, a password
+     * (pass, passwd, pwd, pw), a token, a key, an auth or a signature, and the short u= and p=.
+     */
+    private val QUERY_SECRET = Regex("""(?i)([?&](?:[^=&#\s]*(?:user|pass|pw|token|key|auth|sig)[^=&#\s]*|u|p)=)[^&#\s]*""")
 
     /** Xtream style: /live/USER/PASS/123.ts, /movie/USER/PASS/9.mkv, /series/…, /timeshift/… */
     private val XTREAM_PATH = Regex("""(?i)(/(?:live|movie|series|timeshift)/)[^/\s?#]+/[^/\s?#]+/""")

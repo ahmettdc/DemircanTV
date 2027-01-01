@@ -25,7 +25,7 @@ data class M3uEntry(
 
 data class Playlist(
     val entries: List<M3uEntry>,
-    /** url-tvg / x-tvg-url from the #EXTM3U header, for the EPG (3. aşama). */
+    /** url-tvg / x-tvg-url from the #EXTM3U header, for the EPG: comma-separated when there are several. */
     val epgUrl: String? = null,
     val lineCount: Int = 0,
     /** Lines that could not be used: an #EXTINF without an address, or text that is not an address. */
@@ -54,6 +54,8 @@ object M3uParser {
         var skipped = 0
 
         var pending: ExtInf? = null
+        /** One copy of each group name and the like: a big list repeats them thousands of times. */
+        val pool = HashMap<String, String>()
         var group: String? = null
         var userAgent: String? = null
         var referrer: String? = null
@@ -69,15 +71,15 @@ object M3uParser {
                 line.startsWith("#EXTM3U", ignoreCase = true) -> {
                     val attrs = parseAttributes(line.substring(7))
                     listCatchup = listCatchup + attrs.filterKeys { it in Catchup.ATTRIBUTES }
-                    if (epgUrl == null) {
-                        epgUrl = (attrs["url-tvg"] ?: attrs["x-tvg-url"])
-                            ?.split(',')?.firstOrNull()?.trim()?.ifEmpty { null }
-                    }
+                    // url-tvg and x-tvg-url may each name several guides: every one is kept, once.
+                    val guides = listOfNotNull(attrs["url-tvg"], attrs["x-tvg-url"])
+                        .flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
+                    if (guides.isNotEmpty()) epgUrl = (epgUrl?.split(',').orEmpty() + guides).distinct().joinToString(",")
                 }
 
                 line.startsWith("#EXTINF", ignoreCase = true) -> {
                     if (pending != null) skipped++ // the previous #EXTINF never got an address
-                    pending = parseExtInf(line)
+                    pending = parseExtInf(line, pool)
                 }
 
                 line.startsWith("#EXTGRP:", ignoreCase = true) -> group = line.substring(8).trim().ifEmpty { null }
@@ -127,7 +129,7 @@ object M3uParser {
 
     internal data class ExtInf(val duration: Long?, val attributes: Map<String, String>, val title: String)
 
-    internal fun parseExtInf(line: String): ExtInf {
+    internal fun parseExtInf(line: String, pool: MutableMap<String, String>? = null): ExtInf {
         val body = line.substringAfter(':', "")
         val comma = indexOfUnquotedComma(body)
         val head = (if (comma >= 0) body.substring(0, comma) else body).trim()
@@ -135,18 +137,30 @@ object M3uParser {
         val durationToken = head.takeWhile { !it.isWhitespace() }
         val duration = durationToken.toDoubleOrNull()?.toLong()
         val attrText = if (duration != null) head.substring(durationToken.length) else head
-        return ExtInf(duration, parseAttributes(attrText), title)
+        return ExtInf(duration, parseAttributes(attrText, KEPT, pool), title)
     }
 
     private val ATTRIBUTE = Regex("""([A-Za-z0-9_:.\-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))""")
 
-    internal fun parseAttributes(text: String): Map<String, String> {
+    /**
+     * The #EXTINF attributes the app reads, each name as one shared string. The rest (tvg-chno,
+     * tvg-country, tvg-shift …) is dropped: in a list of 100 000 lines it adds up.
+     */
+    private val KEPT: Map<String, String> =
+        (listOf("tvg-id", "tvg-name", "tvg-logo", "group-title", "tvg-type", "type") + Catchup.ATTRIBUTES).associateWith { it }
+
+    /** Attributes whose values repeat from line to line: kept once in the pool. */
+    private val POOLED = setOf("group-title", "tvg-type", "type") + Catchup.ATTRIBUTES
+
+    /** All attributes, or with [keep] only those, named by its shared strings. */
+    internal fun parseAttributes(text: String, keep: Map<String, String>? = null, pool: MutableMap<String, String>? = null): Map<String, String> {
         if (text.isBlank()) return emptyMap()
         val result = LinkedHashMap<String, String>()
         for (m in ATTRIBUTE.findAll(text)) {
-            val key = m.groupValues[1].lowercase()
-            val value = m.groups[2]?.value ?: m.groups[3]?.value ?: m.groups[4]?.value ?: ""
-            result.putIfAbsent(key, value.trim())
+            val name = m.groupValues[1].lowercase()
+            val key = if (keep == null) name else keep[name] ?: continue
+            val value = (m.groups[2]?.value ?: m.groups[3]?.value ?: m.groups[4]?.value ?: "").trim()
+            result.putIfAbsent(key, if (pool != null && key in POOLED) pool.getOrPut(value) { value } else value)
         }
         return result
     }

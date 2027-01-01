@@ -16,7 +16,8 @@ import javax.crypto.spec.SecretKeySpec
  * The result is "v1.iterations.salt.iv.ciphertext", each part Base64 (URL-safe, no padding).
  */
 object PasswordBox {
-    const val MIN_PASSWORD = 6
+    /** For a new backup. [open] asks no length: backups sealed when 6 was enough still open. */
+    const val MIN_PASSWORD = 10
     private const val ITERATIONS = 210_000
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12

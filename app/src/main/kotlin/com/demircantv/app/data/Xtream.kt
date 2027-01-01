@@ -5,6 +5,7 @@ import android.util.JsonToken
 import com.demircantv.core.classify.EpisodeParser
 import com.demircantv.core.library.Episode
 import com.demircantv.core.library.Series
+import com.demircantv.core.epg.Catchup
 import com.demircantv.core.m3u.M3uEntry
 import com.demircantv.core.merge.Quality
 import com.demircantv.core.merge.Source
@@ -85,6 +86,8 @@ data class XtreamInfo(
     val activeConnections: Int?,
     val formats: List<String>,
     val trial: Boolean,
+    /** The server's time zone (server_info.timezone): archive addresses carry its local time. */
+    val timezone: String? = null,
 ) {
     /** HLS when the account allows it: Media3 plays it more reliably than one long TS connection. */
     val liveExtension: String
@@ -124,6 +127,7 @@ class XtreamApi(private val http: OkHttpClient, private val userAgent: String) {
             activeConnections = user.optString("active_cons").toIntOrNull(),
             formats = formats,
             trial = user.optString("is_trial") == "1",
+            timezone = json.optJSONObject("server_info")?.optString("timezone")?.trim()?.takeIf { it.isNotEmpty() && runCatching { java.time.ZoneId.of(it) }.isSuccess },
         )
     }
 
@@ -193,12 +197,22 @@ object XtreamParser {
         return out
     }
 
-    fun live(file: File, categories: Map<String, String>, account: XtreamAccount, extension: String): List<M3uEntry> {
+    fun live(file: File, categories: Map<String, String>, account: XtreamAccount, extension: String, timezone: String? = null): List<M3uEntry> {
         val out = ArrayList<M3uEntry>()
         objects(file) { o ->
             val id = o["stream_id"] ?: return@objects
             val name = o["name"]?.trim()?.ifEmpty { null } ?: return@objects
-            out += entry(name, account.streamUrl("live", id, extension), "live", group(o, categories), o["stream_icon"], o["epg_channel_id"])
+            // tv_archive: the panel keeps the channel's past days (its "timeshift").
+            val archive = if (o["tv_archive"] == "1") {
+                buildMap {
+                    put("catchup", "xc")
+                    o["tv_archive_duration"]?.toIntOrNull()?.takeIf { it > 0 }?.let { put("catchup-days", it.toString()) }
+                    timezone?.let { put(Catchup.ZONE_ATTRIBUTE, it) }
+                }
+            } else {
+                emptyMap()
+            }
+            out += entry(name, account.streamUrl("live", id, extension), "live", group(o, categories), o["stream_icon"], o["epg_channel_id"], archive)
         }
         return out
     }
@@ -273,10 +287,11 @@ object XtreamParser {
         return out.distinctBy { it.id }.sortedWith(compareBy({ it.season }, { it.number }))
     }
 
-    private fun entry(name: String, url: String, type: String, group: String, logo: String?, tvgId: String?) = M3uEntry(
+    private fun entry(name: String, url: String, type: String, group: String, logo: String?, tvgId: String?, extra: Map<String, String> = emptyMap()) = M3uEntry(
         title = name,
         url = url,
         attributes = buildMap {
+            putAll(extra)
             put("tvg-name", name)
             put("tvg-type", type)
             put("group-title", group)

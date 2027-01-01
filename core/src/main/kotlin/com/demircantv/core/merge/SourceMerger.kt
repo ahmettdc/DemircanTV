@@ -1,5 +1,6 @@
 package com.demircantv.core.merge
 
+import com.demircantv.core.epg.Catchup
 import com.demircantv.core.util.Search
 import com.demircantv.core.util.SourceKey
 import com.demircantv.core.classify.ContentClassifier
@@ -13,6 +14,8 @@ data class Source(
     val originalName: String,
     val userAgent: String? = null,
     val referrer: String? = null,
+    /** How it plays past programmes; null when it cannot. */
+    val catchup: Catchup? = null,
 ) {
     val label: String get() = quality.label
 }
@@ -93,7 +96,7 @@ object SourceMerger {
             val sources = idx
                 .map { entries[it] }
                 .distinctBy { it.url }
-                .map { Source(it.url, ChannelNames.quality(it.title), it.title, it.userAgent, it.referrer) }
+                .map { Source(it.url, ChannelNames.quality(it.title), it.title, it.userAgent, it.referrer, Catchup.of(it.attributes, it.url)) }
                 .sortedByDescending { it.quality.rank } // stable: list order inside one quality
             val split = splitKeys.isNotEmpty() && idx.size == 1 && SourceKey.of(first.url) in splitKeys
             // A split-off source keeps its own id wherever it sits in the list, and says what it is.

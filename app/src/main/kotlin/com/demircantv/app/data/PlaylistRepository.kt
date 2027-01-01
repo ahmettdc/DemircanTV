@@ -301,7 +301,7 @@ class PlaylistRepository(
                 if (sameList && old.isFile) old.copyTo(target, overwrite = true) else target.writeText("[]")
             }
         }
-        File(part, META).writeText("live_extension=${info.liveExtension}\n")
+        File(part, META).writeText("live_extension=${info.liveExtension}\n" + (info.timezone?.let { "timezone=$it\n" } ?: ""))
         val built = buildXtreamLibrary(account, part, report = true)
         if (built.stats.channels + built.stats.movies + built.stats.series == 0) {
             throw IOException("Panel boş liste gönderdi.")
@@ -333,9 +333,10 @@ class PlaylistRepository(
 
     private fun buildXtreamLibrary(account: XtreamAccount, dir: File, report: Boolean): Library {
         if (report) progress = ImportState.Running(ImportStep.READ, "Kanallar, filmler ve diziler")
-        val extension = File(dir, META).takeIf { it.isFile }?.readLines()
-            ?.firstOrNull { it.startsWith("live_extension=") }?.substringAfter('=')?.trim()?.ifEmpty { null } ?: "ts"
-        val entries = XtreamParser.live(File(dir, LIVE_STREAMS), XtreamParser.categories(File(dir, LIVE_CATEGORIES)), account, extension) +
+        val meta = File(dir, META).takeIf { it.isFile }?.readLines().orEmpty()
+        fun meta(key: String) = meta.firstOrNull { it.startsWith("$key=") }?.substringAfter('=')?.trim()?.ifEmpty { null }
+        val extension = meta("live_extension") ?: "ts"
+        val entries = XtreamParser.live(File(dir, LIVE_STREAMS), XtreamParser.categories(File(dir, LIVE_CATEGORIES)), account, extension, meta("timezone")) +
             XtreamParser.movies(File(dir, VOD_STREAMS), XtreamParser.categories(File(dir, VOD_CATEGORIES)), account)
         val series = XtreamParser.series(File(dir, SERIES), XtreamParser.categories(File(dir, SERIES_CATEGORIES)))
         val playlist = Playlist(entries, epgUrl = account.epgUrl, lineCount = entries.size)

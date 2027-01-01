@@ -27,6 +27,7 @@ import com.demircantv.core.library.ParentalLock
 import com.demircantv.core.library.PinCode
 import com.demircantv.app.data.ParentalPrefs
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.withTimeoutOrNull
 import com.demircantv.core.merge.SourceOrder
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
@@ -36,6 +37,8 @@ import com.demircantv.app.DemircanApp
 import com.demircantv.app.BuildConfig
 import com.demircantv.app.data.Backup
 import com.demircantv.app.data.ImportState
+import com.demircantv.app.data.ReminderAlarms
+import com.demircantv.app.data.Reminder
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.collectLatest
 import com.demircantv.core.epg.Programme
@@ -215,6 +218,71 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     data class ProgrammeInfo(val channel: Channel, val programme: Programme)
 
     var programmeInfo by mutableStateOf<ProgrammeInfo?>(null)
+
+    // ---------------------------------------------------------------- reminders and past programmes
+
+    private val alarms = ReminderAlarms(app)
+    /** Reminders still to come, soonest first. */
+    val reminders: StateFlow<List<Reminder>> = settings.reminders.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    init {
+        viewModelScope.launch {
+            settings.pruneReminders(System.currentTimeMillis())
+            // Alarms go with a restart or an update; a restored backup brings reminders without alarms.
+            reminders.collect { alarms.sync(it) }
+        }
+    }
+
+    fun hasReminder(channel: Channel, p: Programme): Boolean = reminders.value.any { it.channelId == channel.id && it.start == p.start }
+
+    fun toggleReminder(channel: Channel, p: Programme) {
+        val r = Reminder(channel.id, channel.name, p.start, p.stop, p.title)
+        viewModelScope.launch {
+            if (reminders.value.any { it.key == r.key }) {
+                alarms.cancel(r)
+                settings.removeReminder(r.key)
+            } else if (p.start > System.currentTimeMillis()) {
+                settings.addReminder(r)
+            }
+        }
+    }
+
+    fun removeReminder(r: Reminder) {
+        alarms.cancel(r)
+        viewModelScope.launch { settings.removeReminder(r.key) }
+    }
+
+    /** A reminder's notification was tapped: open its channel once the list is there. */
+    fun openChannelFromReminder(channelId: String) {
+        viewModelScope.launch {
+            val lib = withTimeoutOrNull(30_000) { library.filterNotNull().first() } ?: return@launch
+            lib.channels.firstOrNull { it.id == channelId }?.let { playChannel(it, fullscreen = true) }
+        }
+    }
+
+    /** The channel can play [p] again from its archive. */
+    fun canRewatch(channel: Channel, p: Programme, now: Long = System.currentTimeMillis()): Boolean =
+        channel.sources.any { it.catchup?.covers(p.start, now) == true }
+
+    /** Plays [p] from the channel's archive, from its start; seeking works as in a film. */
+    fun playArchive(channel: Channel, p: Programme) {
+        guard(isLocked(channel), channel.name) {
+            val now = System.currentTimeMillis()
+            val sources = SourceOrder.apply(channel.sources, sourceOrder.value[channel.id]).flatMap { s ->
+                s.catchup?.urls(s.url, p.start, p.stop, now).orEmpty().map { url -> s.copy(url = url, catchup = null) }
+            }
+            if (sources.isEmpty()) return@guard
+            saveProgress()
+            clearSubtitleFiles()
+            forgetVod()
+            playingVodId = null
+            playingEpisode = null
+            currentEpisode = null
+            currentChannelId = null
+            player.play("${channel.name} · ${p.title}", sources, live = false)
+            openPlayer()
+        }
+    }
     private val _parental = MutableStateFlow(ParentalPrefs())
     /** Set from the settings before the saved list opens, so the last channel cannot start unasked. */
     val parental: StateFlow<ParentalPrefs> = _parental.asStateFlow()

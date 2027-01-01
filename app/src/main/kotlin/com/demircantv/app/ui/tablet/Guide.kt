@@ -1,5 +1,13 @@
 package com.demircantv.app.ui.tablet
 
+import com.demircantv.app.data.ReminderAlarms
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.os.Build
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.compose.animation.core.FloatExponentialDecaySpec
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDecay
@@ -12,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -169,6 +178,20 @@ internal fun ProgrammeDialog(vm: MainViewModel) {
     val now = rememberNow()
     val p = info.programme
     val close = { vm.programmeInfo = null }
+    val reminders by vm.reminders.collectAsStateWithLifecycle()
+    val reminded = reminders.any { it.channelId == info.channel.id && it.start == p.start }
+    val rewatch = vm.canRewatch(info.channel, p, now)
+    val context = LocalContext.current
+    var noPermission by remember { mutableStateOf(false) }
+    val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        noPermission = !granted
+        vm.toggleReminder(info.channel, p)
+    }
+    val remind = {
+        val needsAsking = !reminded && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (needsAsking) askPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else vm.toggleReminder(info.channel, p)
+    }
     AlertDialog(
         onDismissRequest = close,
         containerColor = Dtv.Panel,
@@ -185,20 +208,41 @@ internal fun ProgrammeDialog(vm: MainViewModel) {
                         ProgressLine(p.progress(now), Modifier.fillMaxWidth())
                         Text("Yayında · ${((p.stop - now) / 60_000).coerceAtLeast(1)} dk kaldı", color = Dtv.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
-                    p.stop <= now -> Text("Bu yayın bitti.", color = Dtv.Muted, fontSize = 14.sp)
+                    p.stop <= now -> Text(
+                        if (rewatch) "Bu yayın bitti; kanalın arşivinden izleyebilirsin." else "Bu yayın bitti. Bu kanal geçmiş yayınları sunmuyor.",
+                        color = Dtv.Muted,
+                        fontSize = 14.sp,
+                    )
                     else -> Text("${((p.start - now) / 60_000).let { if (it >= 90) "${it / 60} sa ${it % 60} dk" else "$it dk" }} sonra başlıyor", color = Dtv.Muted, fontSize = 14.sp)
                 }
+                if (reminded) Text("Başlamadan ${ReminderAlarms.LEAD_MS / 60_000} dakika önce bildirim gelecek.", color = Dtv.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                if (noPermission) Text("Bildirim izni verilmedi: hatırlatma bildirimi görünmez. İzni Android ayarlarından açabilirsin.", color = Dtv.AccentText, fontSize = 14.sp)
                 p.subtitle?.let { Text(it, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                 p.category?.let { Text(it, color = Dtv.Muted, fontSize = 14.sp) }
                 Text(p.description ?: "Açıklama yok.", color = Dtv.TextSoft, fontSize = 15.sp)
             }
         },
         confirmButton = {
-            if (p.stop > now) {
-                TextButton(onClick = {
-                    close()
-                    vm.playChannel(info.channel, fullscreen = true)
-                }) { Text(if (p.isOn(now)) "İzle" else "Kanalı aç", color = Dtv.AccentText, fontWeight = FontWeight.ExtraBold) }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (p.start > now) {
+                    TextButton(onClick = remind) {
+                        Icon(painterResource(R.drawable.ic_bell), contentDescription = null, tint = if (reminded) Dtv.Accent else Dtv.TextSoft, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (reminded) "Hatırlatmayı kaldır" else "Hatırlat", color = Dtv.TextSoft)
+                    }
+                }
+                if (rewatch && p.start < now) {
+                    TextButton(onClick = {
+                        close()
+                        vm.playArchive(info.channel, p)
+                    }) { Text(if (p.stop <= now) "Geçmişten izle" else "Baştan izle", color = Dtv.AccentText, fontWeight = FontWeight.ExtraBold) }
+                }
+                if (p.stop > now) {
+                    TextButton(onClick = {
+                        close()
+                        vm.playChannel(info.channel, fullscreen = true)
+                    }) { Text(if (p.isOn(now)) "Canlı izle" else "Kanalı aç", color = Dtv.AccentText, fontWeight = FontWeight.ExtraBold) }
+                }
             }
         },
         dismissButton = { TextButton(onClick = close) { Text("Kapat", color = Dtv.TextSoft) } },
@@ -314,9 +358,16 @@ internal fun GuideTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
                             },
                         ),
                 ) {
-                    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val reminders by vm.reminders.collectAsStateWithLifecycle()
+                    val reminded = remember(reminders) { reminders.mapTo(HashSet()) { it.key } }
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        // The last rows can scroll clear of the mini player.
+                        contentPadding = PaddingValues(bottom = 8.dp + LocalBottomInset.current),
+                    ) {
                         items(channels, key = { it.id }) { ch ->
-                            GuideRow(vm, ch, guide, from, to, now, ::x) { scroll }
+                            GuideRow(vm, ch, guide, from, to, now, reminded, ::x) { scroll }
                         }
                         if (channels.isEmpty()) item { EmptyNote("Bu grupta rehberi olan kanal yok.") }
                     }
@@ -342,10 +393,14 @@ private fun GuideRow(
     from: Long,
     to: Long,
     now: Long,
+    /** Reminder keys ("channel@start"). */
+    reminded: Set<String>,
     x: (Long) -> Float,
     scroll: () -> Float,
 ) {
     val density = LocalDensity.current
+    // How far back this channel's archive reaches, if it has one.
+    val archiveDays = channel.sources.maxOfOrNull { it.catchup?.days ?: 0 } ?: 0
     Row(Modifier.fillMaxWidth().height(ROW_HEIGHT)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -392,8 +447,14 @@ private fun GuideRow(
                         val hidden = (scroll() - left).coerceIn(0f, (x(p.stop) - left - 80.dp.toPx()).coerceAtLeast(0f))
                         IntOffset(hidden.roundToInt(), 0)
                     }
-                    Text(p.title, color = if (p.stop <= now) Dtv.Muted else Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = inner)
-                    Text(span(p), color = Dtv.Muted, fontSize = 13.sp, maxLines = 1, modifier = inner)
+                    val archived = p.stop <= now && archiveDays > 0 && now - p.start <= archiveDays * 86_400_000L
+                    Row(inner, verticalAlignment = Alignment.CenterVertically) {
+                        if ("${channel.id}@${p.start}" in reminded) {
+                            Icon(painterResource(R.drawable.ic_bell), contentDescription = "Hatırlatma var", tint = Dtv.Accent, modifier = Modifier.padding(end = 4.dp).size(15.dp))
+                        }
+                        Text(p.title, color = if (p.stop <= now && !archived) Dtv.Muted else Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(if (archived) "${span(p)} · arşivde" else span(p), color = Dtv.Muted, fontSize = 13.sp, maxLines = 1, modifier = inner)
                     if (on) ProgressLine(p.progress(now), inner.padding(top = 3.dp).fillMaxWidth())
                 }
             }
@@ -503,6 +564,24 @@ internal fun GuideSection(vm: MainViewModel) {
             vm.setEpgUrl(text)
             text = ""
         }, enabled = ok) { Text("Bu adresi kullan") }
+    }
+    Card {
+        val reminders by vm.reminders.collectAsStateWithLifecycle()
+        Text("Hatırlatmalar", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        if (reminders.isEmpty()) {
+            Text("Henüz hatırlatma yok. Rehberde bir programa dokun, “Hatırlat”ı seç.", color = Dtv.Muted, fontSize = 15.sp)
+        }
+        reminders.forEach { r ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(r.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${r.channelName} · ${dayName(r.start)} ${hm(r.start)}", color = Dtv.Muted, fontSize = 14.sp)
+                }
+                IconButton(onClick = { vm.removeReminder(r) }, modifier = Modifier.size(48.dp)) {
+                    Icon(painterResource(R.drawable.ic_close), contentDescription = "“${r.title}” hatırlatmasını kaldır", tint = Dtv.TextSoft)
+                }
+            }
+        }
     }
     Card {
         Text("Saat farkı", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)

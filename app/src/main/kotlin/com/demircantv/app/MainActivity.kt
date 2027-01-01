@@ -1,5 +1,7 @@
 package com.demircantv.app
 
+import com.demircantv.app.data.ReminderAlarms
+import android.content.Intent
 import android.app.PictureInPictureParams
 import android.graphics.Rect
 import android.content.res.Configuration
@@ -36,12 +38,25 @@ class MainActivity : ComponentActivity() {
                 TabletApp(vm)
             }
         }
+        if (savedInstanceState == null) openFromIntent(intent)
         // Android 12+ turns the video into a small window by itself on Home, while something plays.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 vm.player.ui.map { vm.wantsPictureInPicture }.distinctUntilChanged().collect { updatePictureInPicture() }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openFromIntent(intent)
+    }
+
+    /** A reminder's notification opens its channel. */
+    private fun openFromIntent(intent: Intent?) {
+        if (intent?.action != ReminderAlarms.ACTION_OPEN_CHANNEL) return
+        intent.getStringExtra(ReminderAlarms.EXTRA_CHANNEL)?.let(vm::openChannelFromReminder)
+        setIntent(Intent(intent).setAction(Intent.ACTION_MAIN)) // not again after a restore
     }
 
     private fun pictureInPictureParams(): PictureInPictureParams =

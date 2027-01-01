@@ -73,6 +73,8 @@ data class PlaylistConfig(
     }
 }
 
+private const val MAX_REMINDERS = 50
+
 /** Kept out of the open part of a backup: sealed (lists, PIN) or this device's own. */
 internal val NOT_IN_BACKUP = setOf(
     "playlists_enc", "active_playlist",
@@ -118,6 +120,11 @@ data class PlayerPrefs(
     /** Behind the subtitle: 0 an outline only, 1 a half-see-through box, 2 a black box. */
     val subtitleBackground: Int = 0,
 )
+
+/** A programme the user wants to be told about before it starts. */
+data class Reminder(val channelId: String, val channelName: String, val start: Long, val stop: Long, val title: String) {
+    val key: String get() = "$channelId@$start"
+}
 
 /** Settings › Rehber. */
 data class EpgPrefs(
@@ -182,6 +189,7 @@ class SettingsStore(private val context: Context) {
         val startChooser = booleanPreferencesKey("start_chooser")
         val epgEnabled = booleanPreferencesKey("epg_enabled")
         val epgShift = intPreferencesKey("epg_shift")
+        val reminders = stringSetPreferencesKey("reminders")
         val autoUpdate = booleanPreferencesKey("auto_update")
         val updateCheckedAt = longPreferencesKey("update_checked_at")
         val gesturesSeen = booleanPreferencesKey("gestures_seen")
@@ -317,6 +325,38 @@ class SettingsStore(private val context: Context) {
             it[Keys.epgEnabled] = prefs.enabled
             it[Keys.epgShift] = prefs.shiftMinutes
         }
+    }
+
+    /** Reminders, soonest first. */
+    val reminders: Flow<List<Reminder>> = context.dataStore.data.map { p ->
+        p[Keys.reminders].orEmpty().mapNotNull(::parseReminder).sortedBy { it.start }
+    }.distinctUntilChanged()
+
+    suspend fun addReminder(r: Reminder) {
+        context.dataStore.edit { p ->
+            val kept = p[Keys.reminders].orEmpty().filterNot { parseReminder(it)?.key == r.key }
+            val line = listOf(r.channelId, r.start.toString(), r.stop.toString(), r.channelName, r.title).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
+            p[Keys.reminders] = (kept + line).takeLast(MAX_REMINDERS).toSet()
+        }
+    }
+
+    suspend fun removeReminder(key: String) {
+        context.dataStore.edit { p -> p[Keys.reminders] = p[Keys.reminders].orEmpty().filterNot { parseReminder(it)?.key == key }.toSet() }
+    }
+
+    /** Drops reminders whose programme has started (and lines that cannot be read). */
+    suspend fun pruneReminders(now: Long) {
+        context.dataStore.edit { p ->
+            val all = p[Keys.reminders] ?: return@edit
+            val kept = all.filter { line -> parseReminder(line)?.let { it.start > now } == true }.toSet()
+            if (kept.size != all.size) p[Keys.reminders] = kept
+        }
+    }
+
+    private fun parseReminder(line: String): Reminder? {
+        val f = line.split('\t')
+        if (f.size < 5) return null
+        return Reminder(f[0], f[3], f[1].toLongOrNull() ?: return null, f[2].toLongOrNull() ?: return null, f[4])
     }
 
     val autoUpdate: Flow<Boolean> = context.dataStore.data.map { it[Keys.autoUpdate] ?: true }.distinctUntilChanged()

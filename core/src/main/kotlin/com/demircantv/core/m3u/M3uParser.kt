@@ -1,5 +1,6 @@
 package com.demircantv.core.m3u
 
+import com.demircantv.core.epg.Catchup
 import java.io.Reader
 
 /** One playable line of an M3U list, with what the #EXTINF line said about it. */
@@ -47,6 +48,8 @@ object M3uParser {
     fun parse(lines: Sequence<String>, onProgress: ((lines: Int) -> Unit)? = null): Playlist {
         val entries = ArrayList<M3uEntry>()
         var epgUrl: String? = null
+        /** catchup="…" and the like on the #EXTM3U line: every channel's, unless its own line says. */
+        var listCatchup: Map<String, String> = emptyMap()
         var lineCount = 0
         var skipped = 0
 
@@ -65,6 +68,7 @@ object M3uParser {
             when {
                 line.startsWith("#EXTM3U", ignoreCase = true) -> {
                     val attrs = parseAttributes(line.substring(7))
+                    listCatchup = listCatchup + attrs.filterKeys { it in Catchup.ATTRIBUTES }
                     if (epgUrl == null) {
                         epgUrl = (attrs["url-tvg"] ?: attrs["x-tvg-url"])
                             ?.split(',')?.firstOrNull()?.trim()?.ifEmpty { null }
@@ -97,7 +101,7 @@ object M3uParser {
                         skipped++
                     } else {
                         val info = pending
-                        val attrs = info?.attributes ?: emptyMap()
+                        val attrs = (info?.attributes ?: emptyMap()).let { own -> if (listCatchup.isEmpty()) own else listCatchup + own }
                         val title = info?.title.clean() ?: attrs["tvg-name"].clean() ?: titleFromUrl(line)
                         entries += M3uEntry(
                             title = title,

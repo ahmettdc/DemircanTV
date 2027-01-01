@@ -46,6 +46,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.Assert.assertFalse
+import org.robolectric.Shadows.shadowOf
+import android.Manifest
 import com.demircantv.core.epg.Programme
 import com.demircantv.core.epg.Guide
 import org.junit.runner.RunWith
@@ -442,9 +445,12 @@ class LaunchTest {
         val half = 30 * 60_000L
         val start = now - now % half
         val byName = vm.library.value!!.channels.associateBy { it.name }
+        val morning = Programme(start - 5 * half, start - 2 * half, "Sabah Kuşağı")
+        shadowOf(compose.activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val guide = Guide.of(
             mapOf(
                 byName.getValue("TRT 1").id to listOf(
+                    morning,
                     Programme(start - 2 * half, start + half, "Ana Haber", description = "Günün önemli gelişmeleri ve hava durumu.", category = "Haber"),
                     Programme(start + half, start + 4 * half, "Kuruluş Osman", subtitle = "152. Bölüm", category = "Dizi"),
                     Programme(start + 4 * half, start + 7 * half, "Gece Sineması"),
@@ -472,15 +478,30 @@ class LaunchTest {
             shot("26-rehber")
             compose.onNodeWithText("Kuruluş Osman").performClick()
             waitFor("Kanalı aç")
+            compose.onNodeWithText("Hatırlat").performClick()
+            waitFor("Hatırlatmayı kaldır")
+            shot("26-hatirlat")
             compose.onNodeWithText("Kapat").performClick()
+            waitFor("Hatırlatma var", description = true)
 
             compose.runOnUiThread {
                 vm.settingsSection = SettingsSection.GUIDE
                 vm.tab = HomeTab.SETTINGS
             }
             waitFor("Saat farkı")
+            waitFor("“Kuruluş Osman” hatırlatmasını kaldır", description = true)
             shot("17-rehber")
+
+            // A programme that has ended plays from the channel's archive.
+            compose.runOnUiThread { vm.programmeInfo = MainViewModel.ProgrammeInfo(byName.getValue("TRT 1"), morning) }
+            waitFor("Geçmişten izle")
+            shot("20-gecmis-yayin")
+            compose.onNodeWithText("Geçmişten izle").performClick()
+            compose.waitUntil(5_000) { vm.player.ui.value.title == "TRT 1 · Sabah Kuşağı" }
+            assertFalse(vm.player.ui.value.isLive)
         } finally {
+            compose.runOnUiThread { vm.reminders.value.forEach(vm::removeReminder) }
+            compose.waitUntil(5_000) { vm.reminders.value.isEmpty() }
             runBlocking { epg.showForTest(listId, Guide.EMPTY) }
             compose.runOnUiThread {
                 vm.settingsSection = null
@@ -847,7 +868,7 @@ class LaunchTest {
         // Fake hosts only (.invalid never resolves).
         val SAMPLE = """
             #EXTM3U
-            #EXTINF:-1 tvg-id="trt1.tr" group-title="Ulusal",TR: TRT 1 FHD
+            #EXTINF:-1 tvg-id="trt1.tr" group-title="Ulusal" catchup="xc" catchup-days="2",TR: TRT 1 FHD
             http://example.invalid/live/u/p/1.ts
             #EXTINF:-1 tvg-id="trt1.tr" group-title="Ulusal",TR: TRT 1 HD
             http://example.invalid/live/u/p/2.ts

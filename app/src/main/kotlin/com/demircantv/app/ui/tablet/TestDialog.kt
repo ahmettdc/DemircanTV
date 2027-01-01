@@ -90,12 +90,12 @@ fun TestDialog(vm: MainViewModel) {
                     colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
                 ) { Text("Kopyala", fontWeight = FontWeight.ExtraBold) }
                 OutlinedButton(
-                    onClick = {
+                    onClick = outsideClick("Bu cihazda raporu paylaşacak uygulama yok.") {
                         val send = Intent(Intent.ACTION_SEND)
                             .setType("text/plain")
                             .putExtra(Intent.EXTRA_SUBJECT, "DemircanTV bağlantı testi")
                             .putExtra(Intent.EXTRA_TEXT, current.lines.joinToString("\n"))
-                        runCatching { context.startActivity(Intent.createChooser(send, "Raporu paylaş")) }
+                        context.startActivity(Intent.createChooser(send, "Raporu paylaş"))
                     },
                     enabled = current.lines.isNotEmpty() && !current.running,
                 ) { Text("Paylaş") }

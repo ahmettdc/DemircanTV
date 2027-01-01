@@ -38,6 +38,15 @@ import com.demircantv.core.library.CategoryEdits
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.SavedStateHandle
+import android.content.ActivityNotFoundException
+import android.os.Looper
+import com.demircantv.app.ui.tablet.NO_FILE_PICKER
+import com.demircantv.app.ui.tablet.openOutside
+import com.demircantv.core.library.PinCode
+import org.robolectric.shadows.ShadowToast
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.demircantv.app.ui.MainViewModel
 import kotlinx.coroutines.runBlocking
@@ -848,6 +857,157 @@ class LaunchTest {
         compose.runOnUiThread { vm.openSeries(vm.library.value!!.series.first()) }
         compose.waitForIdle()
         shot("29-dikey-dizi")
+    }
+
+    @Test
+    fun lockingAgainStopsAPastProgrammeAndTheAppsOwnPickerKeepsTheLock() {
+        waitFor("Liste ekle")
+        loadSample()
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        val byName = vm.library.value!!.channels.associateBy { it.name }
+        val now = System.currentTimeMillis()
+        val morning = Programme(now - 3 * 60 * 60_000L, now - 2 * 60 * 60_000L, "Sabah Kuşağı")
+        try {
+            offMain {
+                settings.setPin(PinCode.hash("1234"))
+                settings.setLocked("Haber", true)
+                settings.setLocked("Ulusal", true)
+            }
+            compose.waitUntil(10_000) { vm.parental.value.locked == setOf("Haber", "Ulusal") }
+            compose.runOnUiThread { vm.playChannel(byName.getValue("NTV")) }
+            compose.waitUntil(5_000) { vm.pinRequest != null }
+            compose.runOnUiThread { assertEquals(MainViewModel.PinResult.OPEN, vm.submitPin("1234")) }
+            assertEquals(byName.getValue("NTV").id, vm.currentChannelId)
+
+            // The app's own file picker over it is not leaving the app: the lock stays open, the channel stays.
+            compose.runOnUiThread { openOutside(compose.activity, NO_FILE_PICKER) {} }
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            assertTrue(vm.unlocked)
+            assertEquals(byName.getValue("NTV").id, vm.currentChannelId)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            assertFalse(vm.outsideOpen)
+            // A device with no file picker: a note instead of a crash.
+            compose.runOnUiThread { openOutside(compose.activity, NO_FILE_PICKER) { throw ActivityNotFoundException() } }
+            assertEquals(NO_FILE_PICKER, ShadowToast.getTextOfLatestToast())
+            assertFalse(vm.outsideOpen)
+
+            // A locked channel's past programme stops with "Şimdi kilitle"...
+            compose.runOnUiThread { vm.playArchive(byName.getValue("TRT 1"), morning) }
+            compose.waitUntil(5_000) { vm.player.ui.value.title.endsWith("Sabah Kuşağı") }
+            compose.runOnUiThread { vm.lockNow() }
+            assertFalse(vm.player.ui.value.active)
+            // ...and when the app is left, so it does not come back without the PIN.
+            compose.runOnUiThread { vm.submitPin("1234") }
+            compose.runOnUiThread { vm.playArchive(byName.getValue("TRT 1"), morning) }
+            compose.waitUntil(5_000) { vm.player.ui.value.active }
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            assertFalse(vm.unlocked)
+            assertFalse(vm.player.ui.value.active)
+        } finally {
+            offMain {
+                settings.setPin(null)
+                settings.setLocked("Haber", false)
+                settings.setLocked("Ulusal", false)
+                withTimeoutOrNull(5_000) { settings.parental.first { it == ParentalPrefs() } }
+            }
+        }
+    }
+
+    @Test
+    fun aRemindersChannelWaitsForTheLockAndComesBeforeTheStartScreen() {
+        FakeKeyStore.install() // the lists are saved encrypted
+        waitFor("Liste ekle")
+        loadSample()
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        val byName = vm.library.value!!.channels.associateBy { it.name }
+        val stores = listOf(ViewModelStore(), ViewModelStore())
+        try {
+            offMain {
+                settings.savePlaylist(PlaylistConfig("Ev listesi", "http://example.invalid/list.m3u", SourceKind.URL, false))
+                settings.setPin(PinCode.hash("1234"))
+                settings.setLocked("Haber", true)
+            }
+            compose.waitUntil(10_000) { vm.parental.value.locked == setOf("Haber") && vm.playlist.value != null }
+            // A new start while the process and its list live on (on the TV, Back ends only the activity):
+            // the lock is read before the channel opens, so it asks for the PIN.
+            var locked: MainViewModel? = null
+            compose.runOnUiThread { locked = freshViewModel(stores[0]).also { it.openChannelFromReminder(byName.getValue("NTV").id) } }
+            // These view models are not on screen: nothing else runs the main thread's queue for them.
+            compose.waitUntil(10_000) { idleMain(); locked!!.pinRequest != null }
+            assertEquals(null, locked!!.currentChannelId)
+            // Not locked: full screen at once, instead of the start screen.
+            var open: MainViewModel? = null
+            compose.runOnUiThread { open = freshViewModel(stores[1]).also { it.openChannelFromReminder(byName.getValue("TRT 1").id) } }
+            compose.waitUntil(10_000) { idleMain(); open!!.screen == Screen.Player && open!!.currentChannelId == byName.getValue("TRT 1").id }
+        } finally {
+            compose.runOnUiThread { stores.forEach { it.clear() } }
+            offMain {
+                settings.setPin(null)
+                settings.setLocked("Haber", false)
+                settings.playlists.first().forEach { settings.deletePlaylist(it.id) }
+                withTimeoutOrNull(5_000) { settings.parental.first { it == ParentalPrefs() } }
+                withTimeoutOrNull(5_000) { settings.playlists.first { it.isEmpty() } }
+            }
+        }
+    }
+
+    @Test
+    fun theListFormCanBeLeftAndBackFollowsTheLibrary() {
+        FakeKeyStore.install() // the lists are saved encrypted
+        waitFor("Liste ekle")
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        val config = PlaylistConfig("Ev listesi", "http://example.invalid/list.m3u", SourceKind.URL, false)
+        val back = compose.activity.onBackPressedDispatcher
+        try {
+            offMain { settings.savePlaylist(config) }
+            compose.waitUntil(10_000) { vm.playlist.value != null }
+            // A list but no library yet: nothing to go back to.
+            compose.waitForIdle()
+            assertFalse(vm.canGoBack)
+            assertTrue(compose.onAllNodesWithText("Vazgeç").fetchSemanticsNodes().isEmpty())
+            // The library comes while the form stays on screen: "Vazgeç" and Back follow it.
+            File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)
+            runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(config) }
+            waitFor("Vazgeç")
+            compose.runOnUiThread { back.onBackPressed() }
+            compose.waitUntil(5_000) { vm.screen == Screen.Home }
+            waitFor("Show TV")
+
+            // "Düzenle" stops the channel while the form is open; "Vazgeç" brings it back.
+            val ntv = vm.library.value!!.channels.first { it.name == "NTV" }
+            compose.runOnUiThread { vm.playChannel(ntv) }
+            offMain { withTimeoutOrNull(5_000) { settings.lastChannel.first { it == ntv.id } } }
+            compose.runOnUiThread { vm.changePlaylist() }
+            compose.waitUntil(5_000) { vm.screen == Screen.Onboarding && !vm.player.ui.value.active }
+            waitFor("Vazgeç")
+            compose.onNodeWithText("Vazgeç").performClick()
+            compose.waitUntil(5_000) { vm.screen == Screen.Home && vm.currentChannelId == ntv.id }
+
+            // Back on the import screen goes on in the background, as its button does.
+            compose.runOnUiThread { vm.refreshNow() }
+            compose.waitUntil(5_000) { vm.screen == Screen.Import && vm.canGoBack }
+            compose.waitForIdle()
+            compose.runOnUiThread { back.onBackPressed() }
+            compose.waitUntil(5_000) { vm.screen == Screen.Home }
+        } finally {
+            offMain {
+                settings.playlists.first().forEach { settings.deletePlaylist(it.id) }
+                withTimeoutOrNull(5_000) { settings.playlists.first { it.isEmpty() } }
+            }
+        }
+    }
+
+    private fun idleMain() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** A view model of its own, as a new start of the activity would make while the process lives on. */
+    private fun freshViewModel(store: ViewModelStore): MainViewModel {
+        val app = compose.activity.application
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = MainViewModel(app, SavedStateHandle()) as T
+        }
+        return ViewModelProvider(store, factory)[MainViewModel::class.java]
     }
 
     /** A channel row in a list (it has options on a long press). */

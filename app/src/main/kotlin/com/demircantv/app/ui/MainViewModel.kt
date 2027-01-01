@@ -252,7 +252,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     fun hasReminder(channel: Channel, p: Programme): Boolean = reminders.value.any { it.channelId == channel.id && it.start == p.start }
 
     fun toggleReminder(channel: Channel, p: Programme) {
-        val r = Reminder(channel.id, channel.name, p.start, p.stop, p.title)
+        val r = Reminder(channel.id, channel.name, p.start, p.stop, p.title, playlist.value?.id)
         viewModelScope.launch {
             if (reminders.value.any { it.key == r.key }) {
                 alarms.cancel(r)
@@ -268,17 +268,80 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         viewModelScope.launch { settings.removeReminder(r.key) }
     }
 
-    /** A reminder's notification was tapped: open its channel once the list is there. */
-    fun openChannelFromReminder(channelId: String) {
-        viewModelScope.launch {
-            val lib = withTimeoutOrNull(30_000) { library.filterNotNull().first() } ?: return@launch
-            lib.channels.firstOrNull { it.id == channelId }?.let { playChannel(it, fullscreen = true) }
+    /** Set once the start has read the settings (the parental lock too) and chosen the first screen. */
+    private val started = MutableStateFlow(false)
+    /** A reminder's channel was asked for before the start was done: it comes instead of the start screen and the last channel. */
+    private var reminderFirst = false
+    private var reminderJob: Job? = null
+
+    /**
+     * A reminder's notification (or its note in the app) was tapped: its channel opens full screen, in the
+     * list the reminder was set in. It waits for the start, so the parental lock is known and asks for the PIN.
+     */
+    fun openChannelFromReminder(channelId: String, listId: String? = null, channelName: String? = null) {
+        if (!started.value) reminderFirst = true
+        reminderJob?.cancel()
+        reminderJob = viewModelScope.launch {
+            started.first { it }
+            val active = settings.playlist.first() ?: return@launch
+            val other = listId?.takeIf { it != active.id }?.let { id -> settings.playlists.first().firstOrNull { it.id == id } }
+            if (other != null) {
+                // Set in another list: that list opens first (as "Bu listeye geç"), then the channel.
+                refreshJob?.cancel()
+                refreshJob = viewModelScope.launch { activate(other, keepPrevious = true) { playReminded(channelId, channelName) } }
+                return@launch
+            }
+            // A list still downloading (the first start, or one without a saved copy): its end is waited for.
+            withTimeoutOrNull(REMINDER_WAIT_MS) {
+                combine(library, importState) { lib, state -> lib != null || state is ImportState.Failed }.first { it }
+            }
+            playReminded(channelId, channelName)
         }
+    }
+
+    /** The reminded channel plays full screen; a locked one asks for the PIN first. */
+    private suspend fun playReminded(channelId: String, channelName: String?) {
+        val lib = fullLibrary.value ?: return
+        val channel = lib.channels.firstOrNull { it.id == channelId }
+        if (channel == null) {
+            notice = "“${channelName?.ifEmpty { null } ?: "Hatırlatılan kanal"}” bu listede bulunamadı."
+            return
+        }
+        when (screen) {
+            Screen.Import -> {
+                if (importState.value is ImportState.Failed) keepOldList()
+                screen = Screen.Home
+            }
+            Screen.Start, Screen.Loading, Screen.Onboarding -> screen = Screen.Home
+            else -> Unit
+        }
+        playChannel(channel, fullscreen = true)
+    }
+
+    /** A reminder that came while the app was on screen (see [com.demircantv.app.data.DueReminders]). */
+    val dueReminder: StateFlow<Reminder?> = container.dueReminders.current
+
+    fun openDueReminder(r: Reminder) {
+        container.dueReminders.dismiss(r)
+        openChannelFromReminder(r.channelId, r.listId, r.channelName)
+    }
+
+    fun dismissDueReminder(r: Reminder) = container.dueReminders.dismiss(r)
+
+    /** A short note over every screen (a reminded channel not found, a list that did not load); null: none. */
+    var notice by mutableStateOf<String?>(null)
+        private set
+
+    fun dismissNotice() {
+        notice = null
     }
 
     /** The channel can play [p] again from its archive. */
     fun canRewatch(channel: Channel, p: Programme, now: Long = System.currentTimeMillis()): Boolean =
         channel.sources.any { it.catchup?.covers(p.start, now) == true }
+
+    /** The channel whose archive plays or played last (see [playArchive]): locking again must stop it too. */
+    private var archiveChannelId: String? = null
 
     /** Plays [p] from the channel's archive, from its start; seeking works as in a film. */
     fun playArchive(channel: Channel, p: Programme) {
@@ -295,6 +358,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             playingEpisode = null
             currentEpisode = null
             currentChannelId = null
+            archiveChannelId = channel.id
             player.play("${channel.name} · ${p.title}", sources, live = false)
             openPlayer()
         }
@@ -421,7 +485,8 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
                     // and nothing plays until one is made.
                     val returning = saved.contains(KEY_TAB)
                     screen = Screen.Home
-                    if (!restoreAfterRestart()) {
+                    // A reminder's channel asked for meanwhile comes instead.
+                    if (!reminderFirst && !restoreAfterRestart()) {
                         if (!returning && settings.lookPrefs.first().startChooser) screen = Screen.Start
                         else resumeLastChannel()
                     }
@@ -432,6 +497,8 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
                     startRefresh(config)
                 }
             }
+            reminderFirst = false
+            started.value = true
         }
     }
 
@@ -446,6 +513,12 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             val episode = series?.episodes?.firstOrNull { it.id == episodeId }
             if (series != null && episode != null) {
                 playEpisode(series, episode)
+                return true
+            }
+            // An Xtream series' episodes are not kept: its series opens, and the episode starts once they are fetched.
+            if (series != null && series.xtreamId != null && series.episodes.isEmpty()) {
+                pendingEpisodeId = episodeId
+                showSeries(series)
                 return true
             }
         }
@@ -493,7 +566,9 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             if (previousConfig == null) previousConfig = old
             // The old list's stream must not keep playing (and holding a connection) under the new list.
             stopPlayback()
+            liveGroup = null // another list's groups
         }
+        resumeAfterForm = false
         screen = Screen.Import
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
@@ -505,7 +580,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
                 repo.reportFailure("Liste bu cihaza kaydedilemedi. Uygulamayı yeniden başlatıp tekrar dene.")
                 return@launch
             }
-            if (repo.refresh(config)) previousConfig = null
+            downloaded(repo.refresh(config))
         }
     }
 
@@ -514,7 +589,57 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         screen = Screen.Import
         if (refreshJob?.isActive == true && repo.importState.value is ImportState.Running) return // already on it
         refreshJob?.cancel()
-        refreshJob = viewModelScope.launch { if (repo.refresh(config)) previousConfig = null }
+        refreshJob = viewModelScope.launch { downloaded(repo.refresh(config)) }
+    }
+
+    /**
+     * A list's download ended. Done: the list before it is forgotten. Failed after "Arka planda devam et":
+     * the app goes on with the list on screen, so that list is the one in use again (as "Eski listeyle devam et").
+     */
+    private suspend fun downloaded(ok: Boolean): Boolean {
+        if (ok) {
+            listOnScreen()
+        } else if (screen != Screen.Import && repo.importState.value is ImportState.Failed) {
+            val failed = playlist.value
+            val old = previousConfig
+            if (keepOldList() && failed != null && old != null) notice = "“${failed.name}” yüklenemedi; “${old.name}” ile devam ediliyor."
+        }
+        return ok
+    }
+
+    /** Another list is on screen: the one before it is forgotten, and a deleted list's copy can go now. */
+    private suspend fun listOnScreen() {
+        previousConfig = null
+        deletedShown?.let {
+            deletedShown = null
+            repo.deleteCache(it)
+        }
+    }
+
+    /** Goes back to the list before the one that did not load; false when there is none to go on with. */
+    private suspend fun keepOldList(): Boolean {
+        val old = previousConfig ?: return false
+        if (library.value == null || deletedShown != null) return false
+        previousConfig = null
+        settings.savePlaylist(old)
+        return true
+    }
+
+    /** The deleted list whose library is still on screen while the list after it downloads: it cannot be gone on with. */
+    private var deletedShown by mutableStateOf<PlaylistConfig?>(null)
+
+    /** "Arka planda devam et" and "Eski listeyle devam et": there is a list on screen to go on with. */
+    val canKeepLibrary: Boolean get() = hasLibrary && deletedShown == null
+
+    /** Whether a list and a library exist, as Compose state: [canGoBack] must change when they come. */
+    private var hasList by mutableStateOf(false)
+    private var hasLibrary by mutableStateOf(false)
+    private var startChooserOn by mutableStateOf(LookPrefs().startChooser)
+
+    init {
+        viewModelScope.launch { playlist.collect { hasList = it != null } }
+        viewModelScope.launch { library.collect { hasLibrary = it != null } }
+        viewModelScope.launch { lookPrefs.collect { startChooserOn = it.startChooser } }
     }
 
     fun finishImport() {
@@ -536,18 +661,40 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         if (choice == HomeTab.LIVE && currentChannelId == null) viewModelScope.launch { resumeLastChannel() }
     }
 
-    fun changePlaylist() {
-        editingList = playlist.value
+    fun changePlaylist() = openForm(playlist.value)
+
+    /** "+ Liste ekle": a new list next to the others; it becomes the one in use. */
+    fun addPlaylist() = openForm(null)
+
+    /** Where "Vazgeç" on the form goes back to: Settings, or the import screen it was opened from. */
+    private var formReturn: Screen = Screen.Home
+    /** A channel stopped when the form opened: it plays again when the form is left without saving. */
+    private var resumeAfterForm = false
+
+    private fun openForm(list: PlaylistConfig?) {
+        editingList = list
         formSession++
+        formReturn = if (screen == Screen.Import) Screen.Import else Screen.Home
+        resumeAfterForm = currentChannelId != null
         stopPlayback() // the form has no player: the stream must not play on unseen
         screen = Screen.Onboarding
     }
 
-    /** "+ Liste ekle": a new list next to the others; it becomes the one in use. */
-    fun addPlaylist() {
-        editingList = null
+    /** "Vazgeç" on the form, or Back: where it was opened from, and the channel stopped for it plays again. */
+    fun closeForm() {
+        screen = formReturn
+        if (resumeAfterForm && currentChannelId == null) viewModelScope.launch { resumeLastChannel() }
+        resumeAfterForm = false
+    }
+
+    /** "Vazgeç" while the first list downloads: the download stops and the form opens again with the address, to fix it. */
+    fun cancelImport() {
+        refreshJob?.cancel()
+        refreshJob = null
+        editingList = playlist.value
         formSession++
-        stopPlayback()
+        formReturn = Screen.Import
+        resumeAfterForm = false
         screen = Screen.Onboarding
     }
 
@@ -563,29 +710,51 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         val lists = playlists.value
         val gone = lists.firstOrNull { it.id == id } ?: return
         if (lists.size <= 1) return // "Listeyi değiştir" instead: the app needs a list
+        val active = playlist.value?.id == id
+        if (active) stopPlayback()
+        if (previousConfig?.id == id) previousConfig = null
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            if (playlist.value?.id == id) activate(lists.first { it.id != id }, keepPrevious = false)
+            // The list goes first: a switch made meanwhile must not leave it behind.
             settings.deletePlaylist(id)
-            repo.deleteCache(gone)
             epg.forget(id)
+            if (!active) {
+                repo.deleteCache(gone)
+                return@launch
+            }
+            // Another list with a saved copy goes on screen at once; only then can the deleted list's copy go.
+            val rest = lists.filter { it.id != id }
+            val ready = rest.firstOrNull { repo.loadCached(it) }
+            if (ready == null) {
+                deletedShown = gone // goes once the next list has downloaded (see listOnScreen)
+                activate(rest.first(), keepPrevious = false)
+            } else {
+                activate(ready, keepPrevious = false, loaded = true) {
+                    repo.deleteCache(gone)
+                    resumeLastChannel()
+                }
+            }
         }
     }
 
-    private suspend fun activate(target: PlaylistConfig, keepPrevious: Boolean) {
+    /**
+     * Makes [target] the list in use: its saved copy at once ([loaded]: already put on screen), or a download.
+     * [onReady] runs once it is on screen, instead of starting the last channel.
+     */
+    private suspend fun activate(target: PlaylistConfig, keepPrevious: Boolean, loaded: Boolean = false, onReady: (suspend () -> Unit)? = null) {
         val old = playlist.value
         stopPlayback()
         liveGroup = null // another list's groups
         previousConfig = if (keepPrevious) previousConfig ?: old else null
-        settings.setActivePlaylist(target.id)
-        if (repo.loadCached(target)) {
-            previousConfig = null
+        if (old?.id != target.id) settings.setActivePlaylist(target.id) // a deleted list's place may have gone to it already
+        if (loaded || repo.loadCached(target)) {
+            listOnScreen()
             screen = Screen.Home
-            resumeLastChannel()
+            if (onReady != null) onReady() else resumeLastChannel()
             if (target.refreshOnStart) repo.refresh(target)
         } else {
             screen = Screen.Import
-            if (repo.refresh(target)) previousConfig = null
+            if (downloaded(repo.refresh(target))) onReady?.invoke()
         }
     }
 
@@ -1107,7 +1276,21 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         guard(isLocked(series), series.title) { showSeries(series) }
     }
 
+    /** Where the series screen goes back to: the start screen or a tab (see [seriesBackLabel]). */
+    private var seriesReturn by mutableStateOf<Screen>(Screen.Home)
+
+    /** The series screen's way back, named after where it goes. */
+    val seriesBackLabel: String
+        get() = if (seriesReturn == Screen.Start) "‹ Seçim ekranı" else when (tab) {
+            HomeTab.LIVE -> "‹ Canlı TV"
+            HomeTab.MOVIES -> "‹ Filmler"
+            HomeTab.SERIES -> "‹ Diziler"
+            HomeTab.GUIDE -> "‹ Rehber"
+            HomeTab.SETTINGS -> "‹ Ayarlar"
+        }
+
     private fun showSeries(series: Series) {
+        seriesReturn = if (screen == Screen.Start) Screen.Start else Screen.Home
         screen = Screen.SeriesDetail(series.id)
         saved[KEY_SERIES] = series.id
         if (series.xtreamId != null && series.episodes.isEmpty()) loadEpisodes(series.id)
@@ -1232,13 +1415,15 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     // ---------------------------------------------------------------- navigation
 
+    /** Read as Compose state only: the back handler follows it. */
     val canGoBack: Boolean
         get() = when (screen) {
             Screen.Player, is Screen.SeriesDetail -> true
-            Screen.Home -> tab != HomeTab.LIVE || lookPrefs.value.startChooser
+            Screen.Home -> tab != HomeTab.LIVE || startChooserOn
             Screen.Start -> false
-            Screen.Onboarding -> playlist.value != null
-            Screen.Import -> library.value != null
+            // Without a library there is nothing to go back to (the first list, or its download cancelled).
+            Screen.Onboarding -> hasList && hasLibrary
+            Screen.Import -> canKeepLibrary
             Screen.Loading -> false
         }
 
@@ -1250,32 +1435,51 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             }
             is Screen.SeriesDetail -> {
                 saved.remove<String>(KEY_SERIES)
-                screen = Screen.Home
+                screen = seriesReturn
             }
             // With the start screen, back from any tab goes to it; live goes on in the small player.
             Screen.Home -> if (lookPrefs.value.startChooser) screen = Screen.Start else tab = HomeTab.LIVE
             Screen.Start -> Unit
-            Screen.Onboarding, Screen.Import -> screen = Screen.Home
+            Screen.Onboarding -> closeForm()
+            Screen.Import -> finishImport()
             Screen.Loading -> Unit
         }
     }
 
+    /**
+     * The app's own file picker, settings screen or share sheet is over it (see
+     * [com.demircantv.app.ui.tablet.openOutside]): that is not leaving the app, so the video does not turn
+     * into a small window and the parental lock stays as it is. Set by the activity.
+     */
+    var outsideOpen = false
+    /** When the app went behind such a screen: back after a long while, the lock closes as on leaving. */
+    private var outsideSince = 0L
+
     /** The app left the screen: live streams stop (no hidden sound, no held connection), films pause. */
     fun onBackground() {
-        if (unlocked) {
-            unlocked = false // the lock closes again when the app leaves the screen
+        val own = outsideOpen
+        if (own) {
+            outsideSince = android.os.SystemClock.elapsedRealtime()
+        } else {
+            // The lock closes again when the app leaves the screen; anything locked still playing stops.
+            unlocked = false
             closeLocked()
+            pinRequest = null
         }
-        pinRequest = null
         saveProgress()
         val idle = !player.ui.value.active
         player.onAppStop()
         updater.foreground = false
         // "Sonra" on a downloaded update: leaving the app with nothing playing is the moment.
-        if (idle) updater.installIfWaiting()
+        if (idle && !own) updater.installIfWaiting()
     }
 
     fun onForeground() {
+        if (outsideOpen && outsideSince != 0L && android.os.SystemClock.elapsedRealtime() - outsideSince > OUTSIDE_LOCK_MS) {
+            unlocked = false
+            closeLocked()
+        }
+        outsideSince = 0L
         updater.foreground = true
         player.onAppStart()
     }
@@ -1349,7 +1553,11 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         val channel = currentChannelId?.let { id -> lib.channels.firstOrNull { it.id == id } }
         val movie = playingVodId?.let { id -> lib.movies.firstOrNull { it.id == id } }
         val series = (currentEpisode?.first ?: (screen as? Screen.SeriesDetail)?.seriesId)?.let { id -> lib.series.firstOrNull { it.id == id } }
-        val playingLocked = channel?.let(::isLocked) == true || movie?.let(::isLocked) == true || (currentEpisode != null && series?.let(::isLocked) == true)
+        // A past programme plays with neither a channel nor a film set (see playArchive).
+        val archive = archiveChannelId?.takeIf { currentChannelId == null && playingVodId == null && player.ui.value.active }
+            ?.let { id -> lib.channels.firstOrNull { it.id == id } }
+        val playingLocked = channel?.let(::isLocked) == true || movie?.let(::isLocked) == true || archive?.let(::isLocked) == true ||
+            (currentEpisode != null && series?.let(::isLocked) == true)
         if (playingLocked) stopPlayback()
         val openLocked = series?.let(::isLocked) == true && screen is Screen.SeriesDetail
         if ((playingLocked && screen == Screen.Player) || openLocked) {
@@ -1466,6 +1674,10 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     companion object {
         private const val MAX_WRONG_PINS = 5
+        /** How long a reminder's channel waits for its list to load. */
+        private const val REMINDER_WAIT_MS = 3 * 60_000L
+        /** Back from another app's screen after this long, the parental lock closes as on leaving the app. */
+        private const val OUTSIDE_LOCK_MS = 10 * 60_000L
         private const val PIN_WAIT_MS = 30_000L
         /** The "Favoriler" chip's key among the group names. */
         const val FAVORITES_GROUP = "\u0000fav"

@@ -78,7 +78,7 @@ internal fun BackupSection(vm: MainViewModel) {
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
-                onClick = { create.launch("DemircanTV-yedek-${SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())}.json") },
+                onClick = outsideClick { create.launch("DemircanTV-yedek-${SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())}.json") },
                 enabled = ready && !vm.backupBusy,
                 colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
             ) { Text("Yedek dosyası oluştur", fontWeight = FontWeight.ExtraBold) }
@@ -88,7 +88,7 @@ internal fun BackupSection(vm: MainViewModel) {
     Card {
         Text("Geri yükle", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Text("Bir yedek dosyası seç; neler içerdiğini gösterip sorarız. Bu cihazdaki ayarların yerine geçer.", color = Dtv.Muted, fontSize = 15.sp)
-        OutlinedButton(onClick = { open.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text("Yedek dosyası seç") }
+        OutlinedButton(onClick = outsideClick { open.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text("Yedek dosyası seç") }
     }
     vm.backupNote?.let { Text(it, color = Dtv.TextSoft, fontSize = 15.sp) }
     vm.restoreCandidate?.let { RestoreDialog(vm, it) }

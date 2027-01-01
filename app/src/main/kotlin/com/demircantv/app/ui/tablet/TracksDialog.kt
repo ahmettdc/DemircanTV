@@ -78,7 +78,7 @@ fun TracksDialog(vm: MainViewModel) {
             if (!ui.isLive) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
-                        onClick = { picker.launch(arrayOf("*/*")) },
+                        onClick = outsideClick { picker.launch(arrayOf("*/*")) },
                         enabled = !vm.subtitleBusy,
                         colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
                     ) { Text("Cihazdan altyazı ekle", fontWeight = FontWeight.ExtraBold) }

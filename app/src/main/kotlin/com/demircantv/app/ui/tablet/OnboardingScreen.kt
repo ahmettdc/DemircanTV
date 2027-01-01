@@ -220,7 +220,7 @@ private fun OnboardingForm(vm: MainViewModel) {
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text("Cihazdaki .m3u veya .m3u8 dosyası", color = Dtv.TextSoft, fontSize = 16.sp)
-                        OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) {
+                        OutlinedButton(onClick = outsideClick { picker.launch(arrayOf("*/*")) }) {
                             Text(fileLabel ?: if (fileUri != null) "Seçili dosya ✓" else "Dosya seç")
                         }
                     }
@@ -249,6 +249,10 @@ private fun OnboardingForm(vm: MainViewModel) {
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 ) {
                     Text("Kaydet ve yükle", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                // Back to Settings (or the import screen); not on the first list, with nothing to go back to.
+                if (vm.canGoBack) {
+                    OutlinedButton(onClick = vm::closeForm, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Vazgeç") }
                 }
             }
         }

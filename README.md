@@ -11,8 +11,8 @@ Tek APK iki cihazda da çalışır. 1. aşamada her yerde dokunmatik arayüz aç
 
 | Aşama | İçerik | Durum |
 |---|---|---|
-| 1 | Tablet: M3U yükleme, canlı/film/dizi ayrımı, kaynak birleştirme ve yedeğe geçiş, oynatıcı, kare hızı ipucu, otomatik güncelleme | İskelet hazır |
-| 2 | TV arayüzü (kumanda), ev ağında tablet ↔ TV eşitleme, kare hızı eşleştirme | Sırada |
+| 1 | Tablet: M3U yükleme, canlı/film/dizi ayrımı, kaynak birleştirme ve yedeğe geçiş, oynatıcı, kare hızı ipucu, otomatik güncelleme | Bitti (0.1.31) |
+| 2 | TV arayüzü (kumanda), ev ağında tablet ↔ TV eşitleme, kare hızı eşleştirme; plan: [docs/tv-asamasi.md](docs/tv-asamasi.md) | Sırada |
 | 3 | EPG, Xtream, geri sarma (catch-up), TMDB bilgileri | Sonra |
 
 ## Şu an ne çalışıyor

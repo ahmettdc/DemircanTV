@@ -1,0 +1,95 @@
+# 2. aşama: TV
+
+Bu not, TV aşamasına yeni bir oturumda başlamak için yazıldı. Tablet aşaması 0.1.31 ile kapandı.
+
+## Cihaz
+
+- **Model:** Philips 55PUS8057/62, Android TV 11 (API 30), 4K panel, 16 GB depolama, Dolby Vision/Atmos.
+- **Ekran:** Uygulama 1920×1080 ve ~2 yoğunlukta çalışır, yani yaklaşık **960×540 dp**. Tablet ekranları bu boyuta 0.1.31'de uyarlandı ve `LaunchTest.onTheTvTheListStaysBesideThePicture` testiyle denetleniyor.
+- **Güncelleme:** Android 11'de kendi kendine güncellemede her seferinde bir onay gerekir.
+
+## Kumanda (Philips 2021–22)
+
+Tuşlar: güç, Ambilight, YouTube, Rakuten TV, Prime Video, Netflix, SOURCES, Arama, INFO, yön tuşları ve OK, TV GUIDE, Home, Geri, ◀◀ ▶ ‖ ▶▶ ■, MENU, renk tuşları (kırmızı, yeşil, sarı, mavi), EXIT, CH ±, ses ± ve sessiz, 0–9, SUBTITLE, TEXT. **"Son kanal" tuşu yok.**
+
+| Tuşlar | Beklenen KeyEvent | Not |
+|---|---|---|
+| Yön tuşları, OK | DPAD_* 19–22, DPAD_CENTER 23 | OK bazen ENTER 66 gelir |
+| Geri, CH ± | BACK 4, CHANNEL_UP/DOWN 166/167 | |
+| Rakamlar | 7–16 | |
+| Renk tuşları | PROG_RED/GREEN/YELLOW/BLUE 183–186 | |
+| Medya tuşları | MEDIA_PLAY 126, MEDIA_PAUSE 127, STOP 86, FF 90, REW 89 | Başka kumandalar için PLAY_PAUSE 85 de işlenir |
+| **Cihazda denenecek** | INFO 165, GUIDE 172, MENU 82, CAPTIONS 175, TV_TELETEXT 233, SEARCH 84 | EXIT'in Android karşılığı yok |
+| Sistemin tuşları | Home, ses ± ve sessiz, güç, SOURCES, uygulama tuşları | Uygulama bunları tüketmemeli |
+
+Önerilen tuş eşlemesi. Eşleme tek bir tabloda (`RemoteKeys.kt`) tutulacak, tuş testinden sonra kesinleşecek:
+
+- **Listeler:**
+  - OK açar. Uzun OK, KIRMIZI ya da INFO seçenekleri açar.
+  - YEŞİL favoriye ekler, SARI önceki kanala döner.
+  - CH ± sayfa atlar, rakamla kanal numarasına gidilir, TV GUIDE rehberi açar.
+- **Canlı yayın:**
+  - OK bilgi bandını, ikinci OK kanal listesini açar.
+  - ▲▼ ve CH ± kanal değiştirir. ◀ kanal çekmecesini, ▶ hızlı menüyü açar.
+  - Rakamla kanal numarası girilir (1,5 sn bekler). **0 ya da SARI önceki kanala döner.**
+  - KIRMIZI kaynakları açar, YEŞİL favoriye ekler, MAVİ görüntüyü sığdırır/doldurur. SUBTITLE ses ve altyazı penceresini açar.
+  - Geri önce bandı kapatır, sonra listeye döner.
+- **Film, dizi ve arşiv:**
+  - OK oynatır/duraklatır. ◀▶ ±10 sn sarar (basılı tutunca hızlanır), FF/REW ±60 sn sarar.
+  - ■ kaldığı yeri kaydedip çıkar. CH ± önceki/sonraki bölüme geçer.
+- **Rehber:**
+  - Yön tuşları programlar arasında gezer, OK program penceresini açar.
+  - CH ± sayfa atlar, FF/REW ±2 saat kaydırır.
+  - KIRMIZI hatırlatma kurar, YEŞİL arşivden izletir.
+
+## Sıra
+
+Her madde bir sürüm.
+
+0. **Deneme sürümü**
+   - Ayarlar › Hakkında'ya **Tuş testi** ekranı: son tuşun adı, kodu, scanCode'u ve tekrarı; desteklenen görüntü modları; dosya seçici var mı.
+   - TV algılama (`UiModeManager` TELEVISION) ve gizli bir "TV arayüzünü zorla" ayarı.
+   - Oynatıcıya en temel tuşlar: OK kontrolleri gösterir, CH ± ve ▲▼ kanal değiştirir, ◀▶ sarar, Play/Pause/Stop çalışır.
+1. **TV iskeleti**
+   - `androidx.tv:tv-material` (güncel sürümüne bakılacak): odakta büyüyen Surface/Card/Button ve NavigationDrawer.
+   - Listeler düz Compose LazyColumn/LazyRow ile, `focusRestorer()` ve `focusGroup()` kullanılarak.
+   - Kenarlarda 48/27 dp güvenli boşluk.
+   - Bu sürümde canlı kanal listesi ve tam ekran oynatıcı.
+2. **Kare hızı eşleştirme**
+   - Format.frameRate okunur; yoksa HLS FRAME-RATE; o da yoksa ilk ~30 karenin zaman damgalarından hesaplanır.
+   - Eşleme: 25/50 → 50 Hz, 24 → 24 Hz, 30/60 → 60 Hz. Aynı çözünürlükteki mod `preferredDisplayModeId` ile seçilir; çıkarken 0'a dönülür.
+   - Ekran geçişi DisplayListener ile beklenir; bu sırada Media3'ün kendi kare hızı ipucu kapatılır.
+   - Mod seçimi core'da saf, testli bir fonksiyon olacak.
+   - Ayar açık/kapalı yerine üç seçenekli olacak: Her zaman / Yalnız film ve dizi / Kapalı. Eski değer yeni ayara taşınacak.
+3. **Eşleştirme ve "Tabletten listeyi gönder"**
+   - NsdManager `_demircantv._tcp`; TV 6 haneli bir kod gösterir.
+   - ECDH P-256 ile anahtar anlaşması, koda bağlı HKDF ve HMAC; 3 yanlış denemede kilit.
+   - Anahtar SecretBox'ta saklanır, trafik AES-GCM ile şifrelenir. IP adresi elle de girilebilir.
+4. **Oynatıcı katmanı:** bilgi bandı, kanal çekmecesi, renk tuşları, numarayla kanal, kaynak/ses/altyazı/uyku, rakamla PIN.
+5. **Film, dizi ve "devam et":** uzun basma yerine INFO ya da KIRMIZI ile menü.
+6. **TV rehberi:** saat şeridi odaklanan programa kayar. Uygulama içi hatırlatma bandı zaten var (ReminderBanner).
+7. **Sürekli eşitleme**
+   - Son yazan kazanır, silinenler iz bırakır (HLC saati).
+   - Eşitlenenler: favoriler (sıralı), kendi kategoriler, gizli gruplar, kaynak tercihleri, izleme ilerlemesi.
+8. **Son rötuşlar:** Ayarlar ve güncelleme akışı; resim içinde resim TV'de kapalı.
+
+## Başlamadan önce bilinenler
+
+- `MainViewModel` büyük ve tablet gezinmesiyle iç içe: `Screen`/`HomeTab`, diyalog bayrakları, `fillVideo`, `zapOrder`. TV arayüzü eklenmeden önce ortak parçalar `ui/common`'a alınmalı ve gezinme arayüze ait olmalı.
+  - Bir TV ekranı `pinRequest` diyaloğunu çizmezse kilitli kanal hiç açılmaz.
+- Ortak mantık yanlış pakette duruyor (`ui.tablet`): `liveChips`, `inLiveGroup`, `rememberRecent`, `filterItems`, `VideoSurface`, `SubtitleLook`.
+- **Eşitleme için veri eksikleri:** favoriler sırasız bir küme; kategoriler, gizli gruplar ve kaynak sırasında zaman damgası yok.
+
+## 0.1.31'den ertelenenler
+
+- `LaunchTest` yalıtımı: ayar deposu testler arasında taşınıyor ve sonuç test sırasına bağlı kalıyor.
+- Xtream dizi ve bölüm kimlikleri listeye özgü değil (`sr:x:<id>`). İki Xtream listesi olursa izleme kayıtları karışır.
+- Android 12 öncesi alarm dalı için sdk-30 `ReminderTest`.
+- Rehber kullanıcıda hâlâ boş. Listenin url-tvg adresi, kanallardan farklı ve tabletten ulaşılamayan bir sunucuda. Ayarlar › Rehber ekranındaki kaynak nedenleri henüz görülmedi.
+
+## Çalışma düzeni
+
+- **Derleme:** `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`. CI aynısını çalıştırır; lint'te NewApi ve InlinedApi hata sayılır.
+- **Sürüm:** `main`'e her gönderim imzalı APK'yı `son-surum` sürümüne koyar. versionCode = run_number + 1000.
+- **Belge değişikliği:** Yalnız belge değişen gönderimlerde commit mesajına `[skip ci]` eklenir, böylece gereksiz sürüm çıkmaz.
+- **Gizlilik:** Depo herkese açık. Gerçek sağlayıcı adresi ya da giriş bilgisi hiçbir dosyaya yazılmaz; testler yalnız `.invalid` adresleri kullanır.

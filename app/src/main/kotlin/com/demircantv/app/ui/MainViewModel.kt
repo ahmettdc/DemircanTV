@@ -787,10 +787,12 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     fun playChannel(channel: Channel, fullscreen: Boolean = false) {
         // The channel already on is not started again (a new connection, and providers count them);
-        // after an error it tries again.
+        // after an error it tries again. A channel locked after it started still asks for the PIN.
         if (isPlaying(channel)) {
-            if (player.ui.value.error != null) player.retry()
-            if (fullscreen) openPlayer()
+            guard(isLocked(channel), channel.name) {
+                if (player.ui.value.error != null) player.retry()
+                if (fullscreen) openPlayer()
+            }
             return
         }
         guard(isLocked(channel), channel.name) { playChannel(channel, sourceOrder.value, fullscreen) }

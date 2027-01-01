@@ -613,6 +613,8 @@ class LaunchTest {
         runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(PlaylistConfig("Test", "http://example.invalid/list.m3u", SourceKind.URL, false)) }
         compose.runOnUiThread { vm.finishImport() }
         waitFor("Show TV") // not "Listeden bir kanal seç": the settings store outlives a test, so an earlier test's last channel may start
+        // That channel may be this one, and a tap on the channel playing does not start it again.
+        compose.runOnUiThread { vm.stopPlayback() }
 
         compose.onNodeWithText("Ulusal · 2 kaynak").performClick()
         waitFor("1/2 kaynak", substring = true)

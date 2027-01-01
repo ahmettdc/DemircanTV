@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.demircantv.app.DemircanApp
 import com.demircantv.app.data.ImportState
@@ -52,7 +53,11 @@ sealed interface Screen {
 
 enum class HomeTab { LIVE, MOVIES, SERIES, SETTINGS }
 
-class MainViewModel(app: Application) : AndroidViewModel(app) {
+/**
+ * [saved] keeps the tab, the open series and the film or episode playing for when Android closes
+ * the app in the background and the user comes back to it.
+ */
+class MainViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
 
     private val container = (app as DemircanApp).container
     private val settings = container.settings
@@ -103,7 +108,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     var screen by mutableStateOf<Screen>(Screen.Loading)
         private set
-    var tab by mutableStateOf(HomeTab.LIVE)
+    private var tabState by mutableStateOf(saved.get<String>(KEY_TAB)?.let { n -> HomeTab.entries.firstOrNull { it.name == n } } ?: HomeTab.LIVE)
+    var tab: HomeTab
+        get() = tabState
+        set(value) {
+            tabState = value
+            saved[KEY_TAB] = value.name
+        }
     var currentChannelId by mutableStateOf<String?>(null)
         private set
 
@@ -125,7 +136,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 config == null -> screen = Screen.Onboarding
                 repo.loadCached(config) -> {
                     screen = Screen.Home
-                    resumeLastChannel()
+                    if (!restoreAfterRestart()) resumeLastChannel()
                     if (config.refreshOnStart) startRefresh(config)
                 }
                 else -> {
@@ -134,6 +145,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    /**
+     * Back after Android closed the app: the film or episode that was playing starts again where it
+     * was left, or the series that was open opens. False when there was neither.
+     */
+    private fun restoreAfterRestart(): Boolean {
+        val lib = library.value ?: return false
+        saved.get<String>(KEY_EPISODE)?.split('\t')?.takeIf { it.size == 2 }?.let { (seriesId, episodeId) ->
+            val series = lib.series.firstOrNull { it.id == seriesId }
+            val episode = series?.episodes?.firstOrNull { it.id == episodeId }
+            if (series != null && episode != null) {
+                playEpisode(series, episode)
+                return true
+            }
+        }
+        saved.get<String>(KEY_MOVIE)?.let { id ->
+            lib.movies.firstOrNull { it.id == id }?.let {
+                playMovie(it)
+                return true
+            }
+        }
+        saved.get<String>(KEY_SERIES)?.let { id ->
+            lib.series.firstOrNull { it.id == id }?.let {
+                openSeries(it)
+                return true
+            }
+        }
+        return false
     }
 
     /** A new refresh replaces the one running: its download stops and it changes nothing. */
@@ -204,6 +244,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun playChannel(channel: Channel, preferred: Map<String, String>, fullscreen: Boolean) {
         saveProgress()
+        forgetVod()
         playingVodId = null
         currentEpisode = null
         currentChannelId = channel.id
@@ -310,11 +351,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playMovie(movie: Movie) {
         playVod(movie.id, movie.title, movie.source)
+        saved[KEY_MOVIE] = movie.id
     }
 
     fun playEpisode(series: Series, episode: Episode) {
         playVod(episode.id, "${series.title} · S${episode.season} B${episode.number}", episode.source)
         currentEpisode = series.id to episode.id
+        saved[KEY_EPISODE] = "${series.id}\t${episode.id}"
     }
 
     /** The series and episode playing, for "Sonraki bölüm". */
@@ -339,6 +382,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         clearSubtitleFiles()
         currentChannelId = null
         currentEpisode = null
+        forgetVod()
         playingVodId = id
         player.play(title, listOf(source), live = false, startMs = watchProgress.value[id]?.resumeAtMs ?: 0L)
         openPlayer()
@@ -354,6 +398,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Stops whatever plays (the mini player's ✕ too). */
     fun stopPlayback() {
         saveProgress()
+        forgetVod()
         playingVodId = null
         currentEpisode = null
         currentChannelId = null
@@ -368,17 +413,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun zap(delta: Int) {
         val channels = library.value?.channels ?: return
         if (channels.isEmpty()) return
-        val i = channels.indexOfFirst { it.id == currentChannelId }
-        val next = if (i < 0) channels.first() else channels[(i + delta).mod(channels.size)]
+        // In the order the live list shows (its group, favourites or search), when the channel is in it.
+        val shown = zapOrder.takeIf { currentChannelId in it }?.let { ids ->
+            val byId = channels.associateBy { it.id }
+            ids.mapNotNull { byId[it] }
+        }
+        val order = shown ?: channels
+        val i = order.indexOfFirst { it.id == currentChannelId }
+        val next = if (i < 0) order.first() else order[(i + delta).mod(order.size)]
         playChannel(next)
+    }
+
+    /** The channel ids the live list shows, in order (see [zap]). */
+    private var zapOrder: List<String> = emptyList()
+
+    fun setZapOrder(ids: List<String>) {
+        zapOrder = ids
     }
 
     fun toggleFavorite(channelId: String) {
         viewModelScope.launch { settings.toggleFavorite(channelId) }
     }
 
+    private fun forgetVod() {
+        saved.remove<String>(KEY_MOVIE)
+        saved.remove<String>(KEY_EPISODE)
+    }
+
     fun openSeries(series: Series) {
         screen = Screen.SeriesDetail(series.id)
+        saved[KEY_SERIES] = series.id
         if (series.xtreamId != null && series.episodes.isEmpty()) loadEpisodes(series.id)
     }
 
@@ -416,7 +480,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (!player.ui.value.isLive) stopPlayback() // films stop (where they were is kept); live keeps playing in the small player
                 screen = returnTo
             }
-            is Screen.SeriesDetail -> screen = Screen.Home
+            is Screen.SeriesDetail -> {
+                saved.remove<String>(KEY_SERIES)
+                screen = Screen.Home
+            }
             Screen.Home -> tab = HomeTab.LIVE
             Screen.Onboarding, Screen.Import -> screen = Screen.Home
             Screen.Loading -> Unit
@@ -446,7 +513,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         playChannel(channel, settings.preferredSources.first(), fullscreen = false)
     }
 
+    // ---------------------------------------------------------------- picture in picture
+
+    /** Set by the activity: the app is a small window over others (screen 23) and shows only the video. */
+    var inPictureInPicture by mutableStateOf(false)
+
+    /** Leaving the app turns the video into a small window only while something plays. */
+    val wantsPictureInPicture: Boolean
+        get() {
+            val ui = player.ui.value
+            return ui.active && ui.error == null && player.player.playWhenReady
+        }
+
     private companion object {
         const val SUBTITLE_DIR = "subtitles"
+        const val KEY_TAB = "tab"
+        const val KEY_SERIES = "series"
+        const val KEY_MOVIE = "movie"
+        const val KEY_EPISODE = "episode"
     }
 }

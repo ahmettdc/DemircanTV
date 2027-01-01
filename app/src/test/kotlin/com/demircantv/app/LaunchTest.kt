@@ -8,6 +8,9 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -230,6 +233,40 @@ class LaunchTest {
     }
 
     @Test
+    fun aSearchAlsoLooksInOtherGroups() {
+        waitFor("Liste ekle")
+        loadSample()
+        chip("Ulusal").performClick()
+        waitFor("Show TV")
+        assertTrue(compose.onAllNodesWithText("Habertürk").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("Kanal ara").performTextInput("ntv")
+        waitFor("Diğer gruplarda · 1")
+        waitFor("NTV")
+        shot("20-arama-diger-gruplar")
+
+        compose.onNodeWithContentDescription("Aramayı temizle").performClick()
+        compose.onNodeWithText("Kanal ara").performTextInput("yok böyle kanal")
+        waitFor("“yok böyle kanal” için kanal bulunamadı.")
+        compose.onNodeWithContentDescription("Aramayı temizle").performClick()
+        chip("Favoriler").performClick()
+        waitFor("Henüz favori yok. Bir kanalın yanındaki yıldıza dokun.")
+    }
+
+    @Test
+    fun nextChannelStaysInTheChosenGroup() {
+        waitFor("Liste ekle")
+        loadSample()
+        chip("Haber").performClick()
+        waitFor("Habertürk")
+        compose.waitForIdle()
+        compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }) }
+        compose.runOnUiThread { vm.zap(1) }
+        assertEquals("Habertürk", vm.player.ui.value.title)
+        compose.runOnUiThread { vm.zap(1) }
+        assertEquals("NTV", vm.player.ui.value.title) // round the group, not on to the next group
+    }
+
+    @Test
     fun theSearchIsStillThereAfterFullScreen() {
         waitFor("Liste ekle")
         loadSample()
@@ -262,6 +299,10 @@ class LaunchTest {
         compose.waitForIdle()
         shot("29-dikey-dizi")
     }
+
+    /** A filter chip (it says whether it is chosen), not a channel row that shows the same group name. */
+    private fun chip(label: String) =
+        compose.onNode(hasText(label) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
 
     private fun loadSample() {
         File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)

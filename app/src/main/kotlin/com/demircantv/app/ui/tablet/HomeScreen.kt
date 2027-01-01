@@ -34,8 +34,8 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,7 +66,6 @@ import com.demircantv.core.classify.ContentType
 import com.demircantv.core.classify.Reason
 import com.demircantv.core.library.Library
 import com.demircantv.core.merge.Channel
-import com.demircantv.core.merge.ChannelNames
 
 private const val FAVORITES = "\u0000fav"
 
@@ -129,21 +128,25 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
 
     val numbers = remember(lib) { lib.channels.withIndex().associate { it.value.id to it.index + 1 } }
     val chips = remember(lib, favorites) {
-        val groups = lib.channels.groupingBy { it.group }.eachCount()
-        listOf(ChipItem(null, "Tümü ${lib.channels.size}"), ChipItem(FAVORITES, "Favoriler ${favorites.size}")) +
-            groups.map { (name, count) -> ChipItem(name, "$name $count") }
+        // A merged channel counts in every group one of its copies was in.
+        val groups = lib.channels.flatMap { it.groups }.groupingBy { it }.eachCount()
+        val short = shortNames(groups.keys)
+        listOf(
+            ChipItem(null, "Tümü", lib.channels.size),
+            ChipItem(FAVORITES, "Favoriler", lib.channels.count { it.id in favorites }),
+        ) + groups.map { (name, count) -> ChipItem(name, short[name] ?: name, count) }
     }
-    val shown = remember(lib, query, group, favorites) {
-        val q = ChannelNames.fold(query)
-        lib.channels.filter { ch ->
-            val inGroup = when (group) {
-                null -> true
-                FAVORITES -> ch.id in favorites
-                else -> ch.group == group
-            }
-            inGroup && (q.isEmpty() || ChannelNames.fold(ch.name).contains(q))
-        }
+    val shown = rememberShown(lib, query, group, favorites, typing = query.isNotEmpty()) {
+        filterItems(
+            lib.channels,
+            query,
+            groupChosen = group != null,
+            inGroup = { ch -> if (group == FAVORITES) ch.id in favorites else group in ch.groups },
+            text = { it.searchText },
+        )
     }
+    // Previous / next channel follow what the list shows.
+    LaunchedEffect(shown) { vm.setZapOrder(shown.all.map { it.id }) }
 
     BoxWithConstraints(modifier.fillMaxHeight()) {
         // Side by side only in landscape: upright, the list would be a narrow strip beside an empty right half.
@@ -151,25 +154,35 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         val list: @Composable (Modifier) -> Unit = { m ->
             Column(m.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Spacer(Modifier.height(4.dp))
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Kanal ara") },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                SearchField(query, { query = it }, "Kanal ara", Modifier.fillMaxWidth())
                 ChipRow(chips, group, { group = it })
+                val row: @Composable (Channel) -> Unit = { ch ->
+                    ChannelRow(
+                        channel = ch,
+                        number = numbers[ch.id] ?: 0,
+                        playing = ch.id == vm.currentChannelId,
+                        favorite = ch.id in favorites,
+                        onPlay = { vm.playChannel(ch) },
+                        onFavorite = { vm.toggleFavorite(ch.id) },
+                    )
+                }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(shown, key = { it.id }) { ch ->
-                        ChannelRow(
-                            channel = ch,
-                            number = numbers[ch.id] ?: 0,
-                            playing = ch.id == vm.currentChannelId,
-                            favorite = ch.id in favorites,
-                            onPlay = { vm.playChannel(ch) },
-                            onFavorite = { vm.toggleFavorite(ch.id) },
-                        )
+                    items(shown.inGroup, key = { it.id }) { row(it) }
+                    if (shown.elsewhere.isNotEmpty()) {
+                        item(key = "\u0000elsewhere") { ElsewhereHeading(shown.elsewhere.size) }
+                        items(shown.elsewhere, key = { it.id }) { row(it) }
+                    }
+                    if (shown.isEmpty) {
+                        item(key = "\u0000empty") {
+                            EmptyNote(
+                                when {
+                                    query.isNotBlank() -> "“${query.trim()}” için kanal bulunamadı."
+                                    group == FAVORITES -> "Henüz favori yok. Bir kanalın yanındaki yıldıza dokun."
+                                    lib.channels.isEmpty() -> "Bu listede canlı kanal yok."
+                                    else -> "Bu grupta kanal yok."
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -294,7 +307,7 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boole
         }
         when (val s = importState) {
             is ImportState.Running -> Text("Liste yenileniyor: ${s.step.title.lowercase()}", color = Dtv.Muted, fontSize = 14.sp)
-            is ImportState.Failed -> Text("Liste yenilenemedi, son kayıtlı liste kullanılıyor.", color = Dtv.AccentText, fontSize = 14.sp)
+            is ImportState.Failed -> Text("Liste yenilenemedi: ${s.message} Son kayıtlı liste kullanılıyor.", color = Dtv.AccentText, fontSize = 14.sp)
             else -> Unit
         }
         if (!compact) {
@@ -327,6 +340,13 @@ private fun SettingsTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
                 }
             }?.let { Text(it, color = Color(0xFF6F7C85), fontSize = 14.sp) }
             account?.let { Text(accountText(it), color = Dtv.TextSoft, fontSize = 14.sp) }
+            // The last refresh's outcome: a failed one keeps the saved list, and says why.
+            val importState by vm.importState.collectAsStateWithLifecycle()
+            when (val s = importState) {
+                is ImportState.Running -> Text("Yenileniyor: ${s.step.title.lowercase()}", color = Dtv.Muted, fontSize = 14.sp)
+                is ImportState.Failed -> Text("Son yenileme olmadı: ${s.message} Son kayıtlı liste kullanılıyor.", color = Dtv.AccentText, fontSize = 14.sp)
+                else -> Unit
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = vm::refreshNow) {
                     Icon(painterResource(R.drawable.ic_refresh), null, modifier = Modifier.size(18.dp))

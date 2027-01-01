@@ -1,13 +1,23 @@
 package com.demircantv.app
 
+import android.app.PictureInPictureParams
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.demircantv.app.ui.MainViewModel
 import com.demircantv.app.ui.tablet.TabletApp
 import com.demircantv.app.ui.theme.DemircanTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * One APK for tablet and TV. Stage 1 draws the touch UI everywhere.
@@ -25,6 +35,40 @@ class MainActivity : ComponentActivity() {
                 TabletApp(vm)
             }
         }
+        // Android 12+ turns the video into a small window by itself on Home, while something plays.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                vm.player.ui.map { vm.wantsPictureInPicture }.distinctUntilChanged().collect { updatePictureInPicture() }
+            }
+        }
+    }
+
+    private fun pictureInPictureParams(): PictureInPictureParams =
+        PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setAutoEnterEnabled(vm.wantsPictureInPicture)
+                    setSeamlessResizeEnabled(true)
+                }
+            }
+            .build()
+
+    private fun updatePictureInPicture() {
+        runCatching { setPictureInPictureParams(pictureInPictureParams()) }
+    }
+
+    /** Android 11 (the TV) has no automatic entry: Home (the user leaving) asks for it here. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && vm.wantsPictureInPicture) {
+            runCatching { enterPictureInPictureMode(pictureInPictureParams()) }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        vm.inPictureInPicture = isInPictureInPictureMode
     }
 
     override fun onStart() {
@@ -32,6 +76,7 @@ class MainActivity : ComponentActivity() {
         vm.onForeground()
     }
 
+    /** Also when the small window is closed: that stops the activity. */
     override fun onStop() {
         super.onStop()
         vm.onBackground()

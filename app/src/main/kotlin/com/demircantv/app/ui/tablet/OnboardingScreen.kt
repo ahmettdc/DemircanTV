@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -116,7 +117,9 @@ fun OnboardingScreen(vm: MainViewModel) {
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-        val wide = maxWidth >= 840.dp
+        // Side by side only with room for both: in split screen (about 920 dp) the brand column got crushed.
+        val wide = maxWidth >= 1100.dp
+        val fullHeight = maxHeight
         val brand: @Composable () -> Unit = { Brand() }
         val form: @Composable () -> Unit = {
             Column(
@@ -247,7 +250,11 @@ fun OnboardingScreen(vm: MainViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(48.dp),
             ) {
                 Box(Modifier.weight(1f)) { brand() }
-                form()
+                // Scrolls when the keyboard or a short window leaves too little height for the form.
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()).heightIn(min = fullHeight).padding(vertical = 24.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) { form() }
             }
         } else {
             Column(

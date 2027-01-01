@@ -1,12 +1,12 @@
 package com.demircantv.core.merge
 
 /** Picture quality read from a channel's name. Higher rank plays first. */
-enum class Quality(val label: String, val rank: Int) {
-    UHD("4K", 40),
-    FHD("FHD", 30),
-    HD("HD", 20),
-    UNKNOWN("", 15),
-    SD("SD", 10),
+enum class Quality(val label: String, val rank: Int, val searchWords: String) {
+    UHD("4K", 40, "4k uhd 2160p"),
+    FHD("FHD", 30, "fhd 1080p full hd"),
+    HD("HD", 20, "hd 720p"),
+    UNKNOWN("", 15, ""),
+    SD("SD", 10, "sd"),
 }
 
 /**
@@ -53,6 +53,10 @@ object ChannelNames {
     }
 
     fun isPlusOne(name: String): Boolean = PLUS_ONE.containsMatchIn(name)
+
+    /** The country code of a prefix like "TR:" or "|DE|", upper-case; null when there is none. */
+    fun country(name: String): String? =
+        COUNTRY_PREFIX.find(name)?.value?.filter { it in 'A'..'Z' }?.ifEmpty { null }
 
     /** The name to show: country prefix and quality words removed, original letters kept. */
     fun displayName(name: String): String {

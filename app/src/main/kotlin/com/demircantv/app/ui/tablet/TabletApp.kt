@@ -1,6 +1,7 @@
 package com.demircantv.app.ui.tablet
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
@@ -11,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.demircantv.app.ui.HomeTab
@@ -21,6 +23,11 @@ import com.demircantv.app.ui.theme.Dtv
 /** Touch UI for the tablet (stage 1). The remote-control UI for the TV comes in stage 2. */
 @Composable
 fun TabletApp(vm: MainViewModel) {
+    if (vm.inPictureInPicture) {
+        // The small window over other apps: the picture alone.
+        Box(Modifier.fillMaxSize().background(Color.Black)) { VideoSurface(vm.player.player, Modifier.fillMaxSize()) }
+        return
+    }
     BackHandler(enabled = vm.canGoBack) { vm.back() }
     val ui by vm.player.ui.collectAsStateWithLifecycle()
     val screen = vm.screen

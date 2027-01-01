@@ -1,5 +1,6 @@
 package com.demircantv.core.merge
 
+import com.demircantv.core.util.Search
 import com.demircantv.core.classify.ContentClassifier
 import com.demircantv.core.m3u.M3uEntry
 
@@ -24,7 +25,14 @@ data class Channel(
     val tvgId: String?,
     /** Best first. Never empty. */
     val sources: List<Source>,
-)
+    /** Every group a copy of it was in, [group] first: the channel shows under each of them. */
+    val groups: List<String> = listOf(group),
+) {
+    /** Folded name, every copy's name, qualities and groups, for [com.demircantv.core.util.Search]. */
+    val searchText: String by lazy {
+        Search.text(listOf(name) + sources.map { it.originalName } + sources.map { it.quality.searchWords } + groups)
+    }
+}
 
 /**
  * Joins the copies of one channel (SD / HD / FHD, backups) into one channel with several sources.
@@ -54,13 +62,23 @@ object SourceMerger {
         }
 
         val nameKeys = entries.map { ChannelNames.key(it.title) }
+        // "DE: Eurosport 1" and "TR: Eurosport 1" are two channels. A copy without a country joins the
+        // country copies only when there is one country for that name.
+        val countries = entries.map { ChannelNames.country(it.title) }
+        val countriesOf = HashMap<String, MutableSet<String>>()
+        entries.indices.forEach { i -> countries[i]?.let { countriesOf.getOrPut(nameKeys[i]) { HashSet() }.add(it) } }
+        val matchKeys = entries.indices.map { i ->
+            val nk = nameKeys[i]
+            val country = countries[i] ?: countriesOf[nk]?.singleOrNull()
+            if (nk.isEmpty() || country == null) nk else "$country|$nk"
+        }
         val byId = HashMap<String, Int>()
         val byName = HashMap<String, Int>()
         entries.forEachIndexed { i, e ->
             if (e.url in splitUrls) return@forEachIndexed
             idKey(e)?.let { k -> byId[k]?.let { union(i, it) } ?: byId.put(k, i) }
-            val nk = nameKeys[i]
-            if (nk.isNotEmpty()) byName[nk]?.let { union(i, it) } ?: byName.put(nk, i)
+            val mk = matchKeys[i]
+            if (mk.isNotEmpty()) byName[mk]?.let { union(i, it) } ?: byName.put(mk, i)
         }
 
         // Keep the list's order: a channel sits where its first copy was.
@@ -86,6 +104,7 @@ object SourceMerger {
                 logo = idx.firstNotNullOfOrNull { entries[it].logo },
                 tvgId = idx.firstNotNullOfOrNull { entries[it].tvgId },
                 sources = sources,
+                groups = idx.map { ContentClassifier.groupOf(entries[it]) }.distinct(),
             )
         }
     }

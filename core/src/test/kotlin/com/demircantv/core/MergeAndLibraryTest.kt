@@ -7,6 +7,7 @@ import com.demircantv.core.merge.ChannelNames
 import com.demircantv.core.merge.Quality
 import com.demircantv.core.merge.SourceMerger
 import com.demircantv.core.util.Redact
+import com.demircantv.core.util.Search
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -126,6 +127,57 @@ class MergeAndLibraryTest {
         assertEquals(listOf("Filmler | Dublaj", "Filmler | Altyazılı"), lib.movies.map { it.group }) // the exact copy goes
         assertEquals(2, lib.series.size)
         assertEquals(listOf(1, 2), lib.series.map { it.episodes.size })
+    }
+
+    @Test
+    fun `keeps countries apart and every group of a merged channel`() {
+        val playlist = M3uParser.parse(
+            """
+            #EXTM3U
+            #EXTINF:-1 group-title="Spor",DE: Eurosport 1 HD
+            http://h/live/u/p/1.ts
+            #EXTINF:-1 group-title="Spor",TR: Eurosport 1 HD
+            http://h/live/u/p/2.ts
+            #EXTINF:-1 group-title="Ulusal",TR: TRT 1 FHD
+            http://h/live/u/p/3.ts
+            #EXTINF:-1 group-title="Yedek",TRT 1 4K
+            http://h/live/u/p/4.ts
+            """.trimIndent(),
+        )
+        val channels = LibraryBuilder.build(playlist).channels
+        assertEquals(listOf("Eurosport 1", "Eurosport 1", "TRT 1"), channels.map { it.name })
+        val trt = channels.last()
+        assertEquals(listOf("Ulusal", "Yedek"), trt.groups) // a copy without a country joins the one country there is
+        assertEquals(2, trt.sources.size)
+
+        fun find(q: String) = channels.filter { Search.matches(Search.words(q), it.searchText) }.map { it.name }
+        assertEquals(listOf("TRT 1"), find("trt1"))
+        assertEquals(listOf("TRT 1"), find("4k"))
+        assertEquals(listOf("TRT 1"), find("1 trt"))
+        assertEquals(listOf("Eurosport 1", "Eurosport 1"), find("eurosport"))
+        assertEquals(emptyList(), find("eurosport 2"))
+    }
+
+    @Test
+    fun `finds films by title and year`() {
+        val lib = LibraryBuilder.build(
+            M3uParser.parse(
+                """
+                #EXTM3U
+                #EXTINF:-1 group-title="Filmler | Bilim Kurgu",Dune (2021)
+                http://h/movie/u/p/1.mkv
+                #EXTINF:-1 group-title="Filmler | Bilim Kurgu",Dune (1984)
+                http://h/movie/u/p/2.mkv
+                #EXTINF:-1 group-title="Filmler | Yerli",Şimşek Yolu (2019)
+                http://h/movie/u/p/3.mkv
+                """.trimIndent(),
+            ),
+        )
+        fun find(q: String) = lib.movies.filter { Search.matches(Search.words(q), it.searchText) }.map { it.year }
+        assertEquals(listOf(2021), find("dune 2021"))
+        assertEquals(listOf(2021, 1984), find("DUNE"))
+        assertEquals(listOf(2019), find("simsek"))
+        assertEquals(listOf(2021, 1984), find("bilim kurgu"))
     }
 
     @Test

@@ -164,34 +164,6 @@ private val palette = listOf(
 
 fun colorFor(name: String): Color = palette[(name.hashCode() and 0x7fffffff) % palette.size]
 
-data class ChipItem(val key: String?, val label: String)
-
-/** A row of filter chips. Selected: accent tint, like the canvas. */
-@Composable
-fun ChipRow(items: List<ChipItem>, selected: String?, onSelect: (String?) -> Unit, modifier: Modifier = Modifier) {
-    LazyRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-    ) {
-        items(items, key = { it.key ?: "\u0000all" }) { item ->
-            val on = item.key == selected
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(if (on) Dtv.AccentSoft else Color.Transparent)
-                    .border(1.5.dp, if (on) Color.Transparent else Dtv.Line, RoundedCornerShape(20.dp))
-                    .clickable { onSelect(item.key) }
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(item.label, color = if (on) Dtv.AccentText else Dtv.TextSoft, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
 /** Round icon button on top of video. */
 @Composable
 fun RoundIcon(@DrawableRes icon: Int, description: String, onClick: () -> Unit) {

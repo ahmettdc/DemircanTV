@@ -12,6 +12,7 @@ import com.demircantv.core.merge.Source
 import com.demircantv.core.merge.SourceMerger
 import com.demircantv.core.m3u.M3uEntry
 import com.demircantv.core.m3u.Playlist
+import com.demircantv.core.util.Search
 import com.demircantv.core.util.SourceKey
 
 data class Movie(
@@ -21,7 +22,10 @@ data class Movie(
     val group: String,
     val poster: String?,
     val source: Source,
-)
+) {
+    /** Title, year, group and quality, for [Search]. */
+    val searchText: String by lazy { Search.text(listOf(title, year?.toString(), group, source.originalName, source.quality.searchWords)) }
+}
 
 data class Episode(
     val id: String,
@@ -42,6 +46,8 @@ data class Series(
     val xtreamId: String? = null,
 ) {
     val seasons: Map<Int, List<Episode>> get() = episodes.groupBy { it.season }.toSortedMap()
+
+    val searchText: String by lazy { Search.text(listOf(title, group)) }
 }
 
 data class GroupInfo(

@@ -1,5 +1,7 @@
 package com.demircantv.app.ui.tablet
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import com.demircantv.app.data.WatchProgress
@@ -31,7 +33,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,7 +57,6 @@ import com.demircantv.app.R
 import com.demircantv.app.ui.MainViewModel
 import com.demircantv.app.ui.theme.Dtv
 import com.demircantv.core.library.Library
-import com.demircantv.core.merge.ChannelNames
 
 /** Screen 22 (first step): film grid. Tap plays full screen. */
 @Composable
@@ -64,13 +64,9 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     val progress by vm.watchProgress.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var group by rememberSaveable { mutableStateOf<String?>(null) }
-    val chips = remember(lib) {
-        listOf(ChipItem(null, "Tümü ${lib.movies.size}")) +
-            lib.movies.groupingBy { it.group }.eachCount().map { (g, n) -> ChipItem(g, "$g $n") }
-    }
-    val shown = remember(lib, query, group) {
-        val q = ChannelNames.fold(query)
-        lib.movies.filter { (group == null || it.group == group) && (q.isEmpty() || ChannelNames.fold(it.title).contains(q)) }
+    val chips = remember(lib) { groupChips(lib.movies.map { it.group }) }
+    val shown = rememberShown(lib, query, group, typing = query.isNotEmpty()) {
+        filterItems(lib.movies, query, groupChosen = group != null, inGroup = { it.group == group }, text = { it.searchText })
     }
     VodGrid(
         title = "Filmler",
@@ -80,11 +76,16 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         chips = chips,
         group = group,
         onGroup = { group = it },
+        shown = shown,
+        key = { it.id },
+        empty = when {
+            query.isNotBlank() -> "“${query.trim()}” için film bulunamadı."
+            lib.movies.isEmpty() -> "Bu listede film yok."
+            else -> "Bu grupta film yok."
+        },
         modifier = modifier,
-    ) {
-        items(shown, key = { it.id }) { m ->
-            Poster(m.title, m.year?.toString() ?: m.group, m.poster, progress[m.id]) { vm.playMovie(m) }
-        }
+    ) { m ->
+        Poster(m.title, m.year?.toString() ?: m.group, m.poster, progress[m.id]) { vm.playMovie(m) }
     }
 }
 
@@ -93,13 +94,9 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
 fun SeriesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     var query by rememberSaveable { mutableStateOf("") }
     var group by rememberSaveable { mutableStateOf<String?>(null) }
-    val chips = remember(lib) {
-        listOf(ChipItem(null, "Tümü ${lib.series.size}")) +
-            lib.series.groupingBy { it.group }.eachCount().map { (g, n) -> ChipItem(g, "$g $n") }
-    }
-    val shown = remember(lib, query, group) {
-        val q = ChannelNames.fold(query)
-        lib.series.filter { (group == null || it.group == group) && (q.isEmpty() || ChannelNames.fold(it.title).contains(q)) }
+    val chips = remember(lib) { groupChips(lib.series.map { it.group }) }
+    val shown = rememberShown(lib, query, group, typing = query.isNotEmpty()) {
+        filterItems(lib.series, query, groupChosen = group != null, inGroup = { it.group == group }, text = { it.searchText })
     }
     VodGrid(
         title = "Diziler",
@@ -109,18 +106,29 @@ fun SeriesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         chips = chips,
         group = group,
         onGroup = { group = it },
+        shown = shown,
+        key = { it.id },
+        empty = when {
+            query.isNotBlank() -> "“${query.trim()}” için dizi bulunamadı."
+            lib.series.isEmpty() -> "Bu listede dizi yok."
+            else -> "Bu grupta dizi yok."
+        },
         modifier = modifier,
-    ) {
-        items(shown, key = { it.id }) { s ->
-            // Xtream series get their episodes when opened: until then the group says more than "0 bölüm".
-            val info = if (s.episodes.isEmpty()) s.group else "${s.seasons.size} sezon · ${s.episodes.size} bölüm"
-            Poster(s.title, info, s.poster, null) { vm.openSeries(s) }
-        }
+    ) { s ->
+        // Xtream series get their episodes when opened: until then the group says more than "0 bölüm".
+        val info = if (s.episodes.isEmpty()) s.group else "${s.seasons.size} sezon · ${s.episodes.size} bölüm"
+        Poster(s.title, info, s.poster, null) { vm.openSeries(s) }
     }
 }
 
+private fun groupChips(groups: List<String>): List<ChipItem> {
+    val counts = groups.groupingBy { it }.eachCount()
+    val short = shortNames(counts.keys)
+    return listOf(ChipItem(null, "Tümü", groups.size)) + counts.map { (g, n) -> ChipItem(g, short[g] ?: g, n) }
+}
+
 @Composable
-private fun VodGrid(
+private fun <T> VodGrid(
     title: String,
     count: String,
     query: String,
@@ -128,22 +136,18 @@ private fun VodGrid(
     chips: List<ChipItem>,
     group: String?,
     onGroup: (String?) -> Unit,
+    shown: Shown<T>,
+    key: (T) -> String,
+    empty: String,
     modifier: Modifier,
-    content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit,
+    cell: @Composable (T) -> Unit,
 ) {
     Column(modifier.fillMaxHeight().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
             Text(title, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             Spacer(Modifier.width(12.dp))
             Text(count, color = Dtv.Muted, fontSize = 15.sp, modifier = Modifier.weight(1f))
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQuery,
-                placeholder = { Text("Ara") },
-                leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
-                singleLine = true,
-                modifier = Modifier.width(320.dp),
-            )
+            SearchField(query, onQuery, "Ara", Modifier.widthIn(min = 200.dp, max = 360.dp).weight(1f, fill = false))
         }
         ChipRow(chips, group, onGroup)
         LazyVerticalGrid(
@@ -152,8 +156,14 @@ private fun VodGrid(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(bottom = 16.dp + LocalBottomInset.current),
             modifier = Modifier.weight(1f),
-            content = content,
-        )
+        ) {
+            items(shown.inGroup, key = key) { cell(it) }
+            if (shown.elsewhere.isNotEmpty()) {
+                item(key = "\u0000elsewhere", span = { GridItemSpan(maxLineSpan) }) { ElsewhereHeading(shown.elsewhere.size) }
+                items(shown.elsewhere, key = key) { cell(it) }
+            }
+            if (shown.isEmpty) item(key = "\u0000empty", span = { GridItemSpan(maxLineSpan) }) { EmptyNote(empty) }
+        }
     }
 }
 

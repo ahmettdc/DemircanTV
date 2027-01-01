@@ -1,6 +1,7 @@
 package com.demircantv.app.ui.tablet
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +31,8 @@ fun TabletApp(vm: MainViewModel) {
     CompositionLocalProvider(
         LocalSubtitleLook provides SubtitleLook(prefs.subtitleSize, prefs.subtitleBackground),
         LocalTvUi provides tv,
+        // With a remote, whatever is in focus shows a white frame (see FocusRing).
+        LocalIndication provides if (tv) FocusRing else LocalIndication.current,
     ) {
         TabletContent(vm)
     }

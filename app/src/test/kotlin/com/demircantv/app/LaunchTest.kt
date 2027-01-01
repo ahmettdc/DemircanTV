@@ -45,6 +45,7 @@ import androidx.lifecycle.SavedStateHandle
 import android.content.ActivityNotFoundException
 import android.os.Looper
 import android.view.KeyEvent
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.performSemanticsAction
 import com.demircantv.app.ui.tablet.NO_FILE_PICKER
@@ -1237,6 +1238,10 @@ class LaunchTest {
             box.performTextInput("Habert")
             compose.waitUntil(5_000) { compose.onAllNodesWithText("Show TV").fetchSemanticsNodes().isEmpty() }
             channelRow("Habertürk").assertExists()
+            // The keyboard's ✓ ends the typing; then ▶ reaches the clear button.
+            val typed = compose.onNode(hasText("Habert") and SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText))
+            typed.performImeAction()
+            typed.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
         } finally {
             compose.runOnUiThread { vm.setForceTvUi(false) }
             compose.waitUntil(5_000) { !vm.tvUi.value }

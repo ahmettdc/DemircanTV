@@ -1,5 +1,8 @@
 package com.demircantv.app.ui.tablet
 
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import com.demircantv.app.ui.RemoteKeys
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.KeyEventType
@@ -255,6 +258,7 @@ fun SearchField(query: String, onQuery: (String) -> Unit, placeholder: String, m
     var editing by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val field = remember { FocusRequester() }
+    val clear = remember { FocusRequester() }
     LaunchedEffect(editing) {
         if (editing) {
             field.requestFocus()
@@ -265,7 +269,13 @@ fun SearchField(query: String, onQuery: (String) -> Unit, placeholder: String, m
         .focusRequester(field)
         .onFocusChanged { if (!it.isFocused) editing = false }
         .onPreviewKeyEvent { e ->
-            if (!editing && e.type == KeyEventType.KeyUp && RemoteKeys.isOk(e.nativeKeyEvent.keyCode)) {
+            val code = e.nativeKeyEvent.keyCode
+            // Not typing: ▶ goes to the clear button (inside the box, where focus search does not look).
+            if (!editing && query.isNotEmpty() && code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (e.type == KeyEventType.KeyDown) runCatching { clear.requestFocus() }
+                return@onPreviewKeyEvent true
+            }
+            if (!editing && e.type == KeyEventType.KeyUp && RemoteKeys.isOk(code)) {
                 editing = true
                 true
             } else {
@@ -274,12 +284,18 @@ fun SearchField(query: String, onQuery: (String) -> Unit, placeholder: String, m
         }
     OutlinedTextField(
         readOnly = tv && !editing,
+        // The keyboard's ✓ ends the typing: the arrows go back to moving around.
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = {
+            editing = false
+            keyboard?.hide()
+        }),
         value = query,
         onValueChange = onQuery,
         placeholder = { Text(placeholder) },
         leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
         trailingIcon = if (query.isEmpty()) null else {
-            { IconButton(onClick = { onQuery("") }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Aramayı temizle") } }
+            { IconButton(onClick = { onQuery("") }, modifier = if (tv) Modifier.focusRequester(clear) else Modifier) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Aramayı temizle") } }
         },
         singleLine = true,
         modifier = modifier.then(remote),

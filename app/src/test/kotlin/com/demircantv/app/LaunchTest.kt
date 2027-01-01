@@ -742,6 +742,7 @@ class LaunchTest {
             chip("Tümü").performClick()
 
             // The star on the poster.
+            waitFor("Kuzey Güney: favorilere ekle", description = true) // the list is filtered off the main thread
             compose.onNodeWithContentDescription("Kuzey Güney: favorilere ekle").performClick()
             compose.waitUntil(5_000) { series.id in vm.favorites.value }
             waitFor("Kuzey Güney: favorilerden çıkar", description = true)
@@ -796,6 +797,7 @@ class LaunchTest {
             chip("Tümü").performClick()
 
             // The star on the poster, and the long press next to the watched mark.
+            waitFor("Kara Şövalye: favorilere ekle", description = true) // the list is filtered off the main thread
             compose.onNodeWithContentDescription("Kara Şövalye: favorilere ekle").performClick()
             compose.waitUntil(5_000) { film.id in vm.favorites.value }
             compose.onNodeWithText("Kış Uykusu").performTouchInput { longClick() }

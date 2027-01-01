@@ -1401,7 +1401,10 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         zapOrder = ids
     }
 
-    /** A channel ("ch:…") or a series ("sr:…"): they share one set of favourites. */
+    /**
+     * A channel ("ch:…"), a film ("mv:…") or a series ("sr:…"). They are kept in one set, but each
+     * tab's "Favoriler" chip shows only its own kind.
+     */
     fun toggleFavorite(id: String) {
         viewModelScope.launch { settings.toggleFavorite(id) }
     }

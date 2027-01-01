@@ -15,7 +15,10 @@ class Backup(private val settings: SettingsStore) {
     data class Summary(
         val createdAt: Long,
         val version: String,
+        /** Every favourite: channels, films and series. */
         val favorites: Int,
+        val favoriteMovies: Int,
+        val favoriteSeries: Int,
         val categories: Int,
         val progress: Int,
         /** Lists in the sealed part: 0 when there is none. */
@@ -56,10 +59,13 @@ class Backup(private val settings: SettingsStore) {
             untyped(o)?.let { values[key] = it }
         }
         val sealed = root.optString("sealed").takeIf { it.isNotEmpty() }
+        val favorites = (values["favorites"] as? Set<*>).orEmpty().filterIsInstance<String>()
         val summary = Summary(
             createdAt = root.optLong("created"),
             version = root.optString("version"),
-            favorites = (values["favorites"] as? Set<*>)?.size ?: 0,
+            favorites = favorites.size,
+            favoriteMovies = favorites.count { it.startsWith(MOVIE_ID) },
+            favoriteSeries = favorites.count { it.startsWith(SERIES_ID) },
             categories = (values["custom_categories"] as? String)?.split('\n')?.count { it.isNotBlank() } ?: 0,
             progress = (values["watch_progress"] as? Set<*>)?.size ?: 0,
             lists = if (sealed != null) root.optInt("lists") else 0,
@@ -111,5 +117,8 @@ class Backup(private val settings: SettingsStore) {
     companion object {
         private const val APP = "DemircanTV"
         private const val FORMAT = 1
+        /** How film and series ids start (see LibraryBuilder and Xtream); the other favourites are channels. */
+        private const val MOVIE_ID = "mv:"
+        private const val SERIES_ID = "sr:"
     }
 }

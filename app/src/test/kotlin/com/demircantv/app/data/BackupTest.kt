@@ -3,6 +3,7 @@ package com.demircantv.app.data
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.demircantv.app.FakeKeyStore
+import com.demircantv.app.ui.tablet.favoritesText
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -59,6 +60,18 @@ class BackupTest {
             before.firstOrNull()?.let { settings.setActivePlaylist(it.id) }
             settings.savePlayerPrefs(PlayerPrefs())
         }
+    }
+
+    @Test
+    fun theSummaryCountsChannelFilmAndSeriesFavouritesApart() {
+        val backup = Backup(SettingsStore(ApplicationProvider.getApplicationContext()))
+        val favorites = """{"k":"favorites","t":"set","v":["ch:trt1","ch:ntv","mv:abc","sr:x:7","sr:kuzey|yerli"]}"""
+        val s = backup.parse("""{"app":"DemircanTV","format":1,"settings":[$favorites]}""").summary
+        assertEquals(5, s.favorites)
+        assertEquals(1, s.favoriteMovies)
+        assertEquals(2, s.favoriteSeries)
+        assertEquals("Favoriler: 2 kanal, 1 film, 2 dizi", favoritesText(s))
+        assertEquals("0 favori", favoritesText(backup.parse("""{"app":"DemircanTV","format":1}""").summary))
     }
 
     @Test

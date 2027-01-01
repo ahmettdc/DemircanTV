@@ -72,16 +72,19 @@ import com.demircantv.app.ui.MainViewModel
 import com.demircantv.app.ui.theme.Dtv
 import com.demircantv.core.library.Library
 
-/** Screen 22 (first step): film grid. Tap plays full screen. */
+/** Screen 22 (first step): film grid. Tap plays full screen. The ☆ on a poster makes it a favourite. */
 @Composable
 fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     val progress by vm.watchProgress.collectAsStateWithLifecycle()
     val continueAll by vm.continueWatching.collectAsStateWithLifecycle()
+    val favorites by vm.favorites.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var group by rememberSaveable { mutableStateOf<String?>(null) }
-    val chips = remember(lib) { groupChips(lib.movies.map { it.group }) }
-    val shown = rememberShown(lib, query, group, typing = query.isNotEmpty()) {
-        filterItems(lib.movies, query, groupChosen = group != null, inGroup = { it.group == group }, text = { it.searchText })
+    val chips = remember(lib, favorites) { groupChips(lib.movies.map { it.group }, favorites = lib.movies.count { it.id in favorites }) }
+    // Favourites change the grid only while "Favoriler" is chosen.
+    val favoritesShown = favorites.takeIf { group == FAVORITES }
+    val shown = rememberShown(lib, query, group, favoritesShown, typing = query.isNotEmpty()) {
+        filterItems(lib.movies, query, groupChosen = group != null, inGroup = { inVodGroup(it.id, it.group, group, favorites) }, text = { it.searchText })
     }
     VodGrid(
         vm = vm,
@@ -97,15 +100,17 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         empty = when {
             query.isNotBlank() -> "“${query.trim()}” için film bulunamadı."
             lib.movies.isEmpty() -> "Bu listede film yok."
+            group == FAVORITES -> "Henüz favori film yok. Bir filmin afişindeki yıldıza dokun."
             else -> "Bu grupta film yok."
         },
-        hint = "Sona gelince kendiliğinden ✓ olur. Elle: afişteki ✓'ye dokun ya da afişe basılı tut.",
+        hint = "Sona gelince kendiliğinden ✓ olur. Elle: afişteki ✓'ye dokun ya da afişe basılı tut. Yıldız favorilere ekler.",
         goOn = remember(continueAll) { continueAll.filter { it.movie != null } },
         undo = true,
         modifier = modifier,
     ) { m ->
         var menu by remember { mutableStateOf(false) }
         val watched = progress[m.id]?.finished == true
+        val favorite = m.id in favorites
         Box {
             Poster(
                 m.title,
@@ -113,12 +118,19 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
                 m.poster,
                 progress[m.id],
                 onLongPress = { menu = true },
+                longPressLabel = "İzlendi ve favori seçenekleri",
                 onWatched = { vm.setWatched(m, !watched) },
+                favorite = favorite,
+                onFavorite = { vm.toggleFavorite(m.id) },
             ) { vm.playMovie(m) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Dtv.Panel) {
                 WatchedMenuItem(watched) {
                     menu = false
                     vm.setWatched(m, !watched)
+                }
+                FavoriteMenuItem(favorite) {
+                    menu = false
+                    vm.toggleFavorite(m.id)
                 }
             }
         }

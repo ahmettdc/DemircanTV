@@ -120,7 +120,7 @@ private fun RestoreDialog(vm: MainViewModel, s: Backup.Summary) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("$date · sürüm ${s.version.ifEmpty { "?" }}", color = Dtv.TextSoft, fontSize = 15.sp)
-                Text("${s.favorites} favori · ${s.categories} kendi kategori · ${s.progress} izleme kaydı", color = Color.White, fontSize = 15.sp)
+                Text("${favoritesText(s)} · ${s.categories} kendi kategori · ${s.progress} izleme kaydı", color = Color.White, fontSize = 15.sp)
                 Text(
                     if (s.sealed) "${s.lists} liste ve PIN şifreli olarak yedekte. Şifreyi boş bırakırsan bu cihazdaki listeler kalır."
                     else "Yedekte liste ve PIN yok: bu cihazdakiler kalır.",
@@ -139,4 +139,15 @@ private fun RestoreDialog(vm: MainViewModel, s: Backup.Summary) {
         },
         dismissButton = { TextButton(onClick = vm::cancelRestore) { Text("Vazgeç", color = Dtv.TextSoft) } },
     )
+}
+
+/** "Favoriler: 3 kanal, 2 film, 1 dizi", or "0 favori". */
+internal fun favoritesText(s: Backup.Summary): String {
+    val channels = s.favorites - s.favoriteMovies - s.favoriteSeries
+    val parts = listOfNotNull(
+        "$channels kanal".takeIf { channels > 0 },
+        "${s.favoriteMovies} film".takeIf { s.favoriteMovies > 0 },
+        "${s.favoriteSeries} dizi".takeIf { s.favoriteSeries > 0 },
+    )
+    return if (parts.isEmpty()) "0 favori" else "Favoriler: " + parts.joinToString(", ")
 }

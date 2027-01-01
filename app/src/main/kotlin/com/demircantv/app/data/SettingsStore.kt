@@ -171,7 +171,7 @@ class SettingsStore(private val context: Context) {
         val playlistIsFile = booleanPreferencesKey("playlist_is_file")
         val playlistKind = stringPreferencesKey("playlist_kind")
         val refreshOnStart = booleanPreferencesKey("refresh_on_start")
-        /** Favourite channel and series ids ("ch:…", "sr:…"). */
+        /** Favourite channel, film and series ids ("ch:…", "mv:…", "sr:…"). */
         val favorites = stringSetPreferencesKey("favorites")
         val lastChannel = stringPreferencesKey("last_channel")
         /** "channelId<TAB>key,key,…": the order to try the channel's sources in, by SourceKey. No addresses are stored. */
@@ -628,7 +628,7 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    /** Adds a channel or a series to the favourites, or takes it off. */
+    /** Adds a channel, a film or a series to the favourites, or takes it off. */
     suspend fun toggleFavorite(id: String) {
         edit {
             val current = it[Keys.favorites] ?: emptySet()

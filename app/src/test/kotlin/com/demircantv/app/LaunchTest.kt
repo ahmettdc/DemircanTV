@@ -769,6 +769,59 @@ class LaunchTest {
     }
 
     @Test
+    fun filmsHaveFavouritesOfTheirOwn() {
+        waitFor("Liste ekle")
+        loadSample()
+        val lib = vm.library.value!!
+        val film = lib.movies.first { it.title == "Kara Şövalye" }
+        val other = lib.movies.first { it.title == "Kış Uykusu" }
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        val ids = listOf(film.id, other.id, lib.series.first().id)
+        suspend fun takeOff() {
+            val now = settings.favorites.first()
+            ids.filter { it in now }.forEach { settings.toggleFavorite(it) }
+        }
+        // The settings store outlives a test: start with none of them among the favourites.
+        offMain { takeOff() }
+        compose.waitUntil(5_000) { ids.none { it in vm.favorites.value } }
+        try {
+            compose.runOnUiThread { vm.tab = HomeTab.MOVIES }
+            waitFor("2 film")
+            chip("Favoriler").performClick()
+            waitFor("Henüz favori film yok. Bir filmin afişindeki yıldıza dokun.")
+            chip("Tümü").performClick()
+
+            // The star on the poster, and the long press next to the watched mark.
+            compose.onNodeWithContentDescription("Kara Şövalye: favorilere ekle").performClick()
+            compose.waitUntil(5_000) { film.id in vm.favorites.value }
+            compose.onNodeWithText("Kış Uykusu").performTouchInput { longClick() }
+            waitFor("Favorilere ekle")
+            waitFor("İzlendi olarak işaretle")
+            shot("22-film-menusu")
+            compose.onNodeWithText("Favorilere ekle").performClick()
+            compose.waitUntil(5_000) { other.id in vm.favorites.value }
+            chip("Favoriler").performClick()
+            waitFor("2 / 2 film")
+            shot("22-filmler-favoriler")
+            compose.onNodeWithContentDescription("Kış Uykusu: favorilerden çıkar").performClick()
+            compose.waitUntil(5_000) { other.id !in vm.favorites.value }
+            waitFor("1 / 2 film")
+
+            // Each tab keeps its own favourites: the film is neither among the series nor the channels.
+            compose.runOnUiThread { vm.tab = HomeTab.SERIES }
+            waitFor("1 dizi")
+            chip("Favoriler").performClick()
+            waitFor("Henüz favori dizi yok. Bir dizinin afişindeki yıldıza dokun.")
+            compose.runOnUiThread { vm.tab = HomeTab.LIVE }
+            waitFor("Show TV")
+            chip("Favoriler").performClick()
+            waitFor("Henüz favori yok. Bir kanalın yanındaki yıldıza dokun.")
+        } finally {
+            offMain { takeOff() }
+        }
+    }
+
+    @Test
     fun episodesShowWhatWasWatchedAndWhatComesNext() {
         waitFor("Liste ekle")
         loadSample()

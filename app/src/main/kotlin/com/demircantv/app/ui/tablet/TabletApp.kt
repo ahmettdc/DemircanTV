@@ -58,12 +58,14 @@ fun TabletApp(vm: MainViewModel) {
                 }
             }
             if (mini) MiniPlayer(vm, ui)
+            SleepWarning(vm)
         }
     }
     TestDialog(vm)
     ChannelOptions(vm)
     SourcePicker(vm)
     TracksDialog(vm)
+    SleepDialog(vm)
     PinDialog(vm) // last: over whichever dialog asked for it
 }
 

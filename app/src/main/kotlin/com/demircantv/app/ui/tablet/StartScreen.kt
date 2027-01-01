@@ -1,6 +1,21 @@
 package com.demircantv.app.ui.tablet
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import coil3.compose.AsyncImage
+import com.demircantv.app.ui.ContinueItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -55,13 +70,18 @@ fun StartScreen(vm: MainViewModel) {
     val playlist by vm.playlist.collectAsStateWithLifecycle()
     val update by vm.updater.state.collectAsStateWithLifecycle()
     val stats = library?.stats
+    val continueItems by vm.continueWatching.collectAsStateWithLifecycle()
+    val recentIds by vm.recentChannels.collectAsStateWithLifecycle()
+    val recent = remember(library, recentIds) { library?.let { vm.recentChannelsOf(it, recentIds).take(RECENT_SHOWN) }.orEmpty() }
+    val rows = continueItems.isNotEmpty() || recent.isNotEmpty()
+    var dismissing by remember { mutableStateOf<ContinueItem?>(null) }
     val number = NumberFormat.getIntegerInstance(Locale.forLanguageTag("tr"))
     fun count(n: Int?, word: String) = n?.let { "${number.format(it)} $word" } ?: ""
 
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
         val wide = maxWidth > maxHeight && maxWidth >= 720.dp
-        // With room, the cards sit in the middle of the screen; short (split screen), the page scrolls.
-        val roomy = wide && maxHeight >= 560.dp
+        // With room and nothing to go on with, the cards sit in the middle of the screen; otherwise the page scrolls.
+        val roomy = wide && maxHeight >= 560.dp && !rows
         Column(
             Modifier.fillMaxSize().then(if (roomy) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(horizontal = 32.dp, vertical = 24.dp),
@@ -96,16 +116,105 @@ fun StartScreen(vm: MainViewModel) {
             )
             if (wide) {
                 Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    cards.forEach { it(Modifier.weight(1f).heightIn(min = if (roomy) 300.dp else 200.dp)) }
+                    cards.forEach { it(Modifier.weight(1f).heightIn(min = if (roomy) 300.dp else 190.dp)) }
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.widthIn(max = 640.dp)) {
                     cards.forEach { it(Modifier.fillMaxWidth().heightIn(min = 120.dp)) }
                 }
             }
+            if (continueItems.isNotEmpty()) {
+                RowTitle("İzlemeye devam et")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(continueItems, key = { it.key }) { item ->
+                        ContinueCard(item, onOpen = { vm.openContinue(item) }, onLongPress = { dismissing = item })
+                    }
+                }
+            }
+            if (recent.isNotEmpty()) {
+                RowTitle("Son izlenen kanallar")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(recent, key = { it.id }) { ch ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .width(220.dp)
+                                .heightIn(min = 64.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Dtv.Panel)
+                                .clickable(role = Role.Button) { vm.playFromStart(ch) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            ChannelLogo(ch.name, ch.logo, size = 40.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text(ch.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
             if (roomy) Spacer(Modifier.weight(1.4f))
             playlist?.let {
                 Text("Liste: ${it.name}", color = Dtv.Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(LocalBottomInset.current))
+        }
+    }
+    dismissing?.let { item ->
+        AlertDialog(
+            onDismissRequest = { dismissing = null },
+            containerColor = Dtv.Panel,
+            title = { Text("“${item.title}” satırdan kaldırılsın mı?", color = Color.White, fontWeight = FontWeight.ExtraBold) },
+            text = { Text("Kaldığın yer saklanır; yeniden izleyince satıra döner.", color = Dtv.TextSoft) },
+            confirmButton = {
+                TextButton(onClick = { vm.dismissContinue(item); dismissing = null }) { Text("Kaldır", color = Dtv.AccentText) }
+            },
+            dismissButton = { TextButton(onClick = { dismissing = null }) { Text("Vazgeç", color = Dtv.TextSoft) } },
+        )
+    }
+}
+
+private const val RECENT_SHOWN = 12
+
+@Composable
+private fun RowTitle(text: String) {
+    Text(text, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 8.dp))
+}
+
+/** A film or episode to go on with: its poster, what is left, and a bar for how far it got. */
+@Composable
+private fun ContinueCard(item: ContinueItem, onOpen: () -> Unit, onLongPress: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .width(330.dp)
+            .height(132.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Dtv.Panel)
+            .combinedClickable(role = Role.Button, onClickLabel = "Devam et", onLongClickLabel = "Satırdan kaldır", onLongClick = onLongPress, onClick = onOpen),
+    ) {
+        Box(
+            Modifier.width(88.dp).fillMaxHeight().background(Brush.verticalGradient(listOf(colorFor(item.title), Color(0xFF0B0F12)))),
+            contentAlignment = Alignment.BottomStart,
+        ) {
+            Text(
+                initials(item.title),
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 22.sp,
+                modifier = Modifier.padding(10.dp).clearAndSetSemantics { },
+            )
+            item.poster?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+        }
+        Column(Modifier.weight(1f).fillMaxHeight().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(item.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(item.subtitle, color = Dtv.TextSoft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.weight(1f))
+            item.fraction?.let { f ->
+                Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x33FFFFFF))) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(f).background(Dtv.Accent))
+                }
+            } ?: Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(painterResource(R.drawable.ic_play), contentDescription = null, tint = Dtv.Accent, modifier = Modifier.size(18.dp))
+                Text("Başlat", color = Dtv.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

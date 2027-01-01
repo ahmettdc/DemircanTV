@@ -21,8 +21,18 @@ import org.json.JSONObject
 
 enum class SourceKind { URL, FILE, XTREAM }
 
-/** Where a film or episode was left. */
-data class WatchProgress(val positionMs: Long, val durationMs: Long, val savedAt: Long) {
+/**
+ * Where a film or episode was left. For an episode also its series, season and number: an Xtream
+ * series' episodes are not known until it is opened, and "İzlemeye devam et" still names it.
+ */
+data class WatchProgress(
+    val positionMs: Long,
+    val durationMs: Long,
+    val savedAt: Long,
+    val seriesId: String? = null,
+    val season: Int = 0,
+    val number: Int = 0,
+) {
     /** Watched to the end, credits included. */
     val finished: Boolean
         get() = durationMs > 0 && durationMs - positionMs <= maxOf(durationMs / 20, 60_000L)
@@ -129,6 +139,8 @@ class SettingsStore(private val context: Context) {
         val categoryRemoved = stringSetPreferencesKey("category_removed")
         /** "id<TAB>position<TAB>length<TAB>saved at", in milliseconds. */
         val watchProgress = stringSetPreferencesKey("watch_progress")
+        val dismissedContinue = stringSetPreferencesKey("continue_dismissed")
+        val recentChannels = stringPreferencesKey("recent_channels")
         /** "TYPE<TAB>group name", TYPE a [GroupOverride]. */
         val groupTypes = stringSetPreferencesKey("group_types")
         val splitSources = stringSetPreferencesKey("split_sources")
@@ -282,21 +294,56 @@ class SettingsStore(private val context: Context) {
         p[Keys.watchProgress].orEmpty().mapNotNull(::parseProgress).toMap()
     }
 
-    suspend fun saveProgress(id: String, positionMs: Long, durationMs: Long) {
+    /** [episode]: the series id, season and number when [id] is an episode. */
+    suspend fun saveProgress(id: String, positionMs: Long, durationMs: Long, episode: Triple<String, Int, Int>? = null) {
         context.dataStore.edit { p ->
             val kept = p[Keys.watchProgress].orEmpty().mapNotNull(::parseProgress).filter { it.first != id }
                 .sortedByDescending { it.second.savedAt }.take(MAX_PROGRESS - 1)
-            val now = WatchProgress(positionMs, durationMs, System.currentTimeMillis())
-            p[Keys.watchProgress] = (kept + (id to now)).map { (key, w) -> "$key\t${w.positionMs}\t${w.durationMs}\t${w.savedAt}" }.toSet()
+            val now = WatchProgress(
+                positionMs,
+                durationMs,
+                System.currentTimeMillis(),
+                seriesId = episode?.first,
+                season = episode?.second ?: 0,
+                number = episode?.third ?: 0,
+            )
+            p[Keys.watchProgress] = (kept + (id to now)).map { (key, w) -> progressLine(key, w) }.toSet()
         }
+    }
+
+    private fun progressLine(id: String, w: WatchProgress): String {
+        val base = "$id\t${w.positionMs}\t${w.durationMs}\t${w.savedAt}"
+        // A series id never holds a tab: it is made by this app or a number from the Xtream server.
+        return if (w.seriesId == null || '\t' in w.seriesId) base else "$base\t${w.seriesId}\t${w.season}\t${w.number}"
     }
 
     private fun parseProgress(line: String): Pair<String, WatchProgress>? {
         val parts = line.split('\t')
-        if (parts.size != 4) return null
-        val (pos, dur, at) = parts.drop(1).map { it.toLongOrNull() ?: return null }
-        return parts[0] to WatchProgress(pos, dur, at)
+        if (parts.size != 4 && parts.size != 7) return null
+        val (pos, dur, at) = parts.subList(1, 4).map { it.toLongOrNull() ?: return null }
+        if (parts.size == 4) return parts[0] to WatchProgress(pos, dur, at)
+        val season = parts[5].toIntOrNull() ?: return null
+        val number = parts[6].toIntOrNull() ?: return null
+        return parts[0] to WatchProgress(pos, dur, at, parts[4].ifEmpty { null }, season, number)
     }
+
+    /**
+     * Rows taken off "İzlemeye devam et", as "id<TAB>savedAt": a row comes back by itself once that
+     * film or episode is watched again. Where it was left is kept.
+     */
+    val dismissedContinue: Flow<Set<String>> = context.dataStore.data.map { it[Keys.dismissedContinue].orEmpty() }.distinctUntilChanged()
+
+    suspend fun dismissContinue(key: String) {
+        context.dataStore.edit { p ->
+            val now = p[Keys.dismissedContinue].orEmpty()
+            p[Keys.dismissedContinue] = (now.toList().takeLast(MAX_DISMISSED - 1) + key).toSet()
+        }
+    }
+
+    /** Channel ids, the last watched first. Before 0.1.24 only the last one was kept. */
+    val recentChannels: Flow<List<String>> = context.dataStore.data.map { p ->
+        p[Keys.recentChannels]?.split('\n')?.filter { it.isNotEmpty() } ?: listOfNotNull(p[Keys.lastChannel])
+    }.distinctUntilChanged()
 
     /** Every saved list, and which one is in use. Decrypted only when they change, and off the main thread. */
     private val lists: Flow<Pair<List<PlaylistConfig>, String?>> = context.dataStore.data
@@ -374,7 +421,14 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setLastChannel(channelId: String) {
-        context.dataStore.edit { it[Keys.lastChannel] = channelId }
+        context.dataStore.edit { p ->
+            val before = p[Keys.recentChannels]?.split('\n')?.filter { it.isNotEmpty() } ?: listOfNotNull(p[Keys.lastChannel])
+            p[Keys.lastChannel] = channelId
+            // Ids are made by the app from names and addresses; a line break would split one in two.
+            if ('\n' !in channelId) {
+                p[Keys.recentChannels] = (listOf(channelId) + before.filter { it != channelId }).take(MAX_RECENT).joinToString("\n")
+            }
+        }
     }
 
     private fun legacy(p: androidx.datastore.preferences.core.Preferences) =
@@ -422,5 +476,7 @@ class SettingsStore(private val context: Context) {
 
     private companion object {
         const val MAX_PROGRESS = 500
+        const val MAX_DISMISSED = 100
+        const val MAX_RECENT = 20
     }
 }

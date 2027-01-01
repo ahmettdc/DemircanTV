@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -77,20 +78,35 @@ import com.demircantv.core.library.Library
 import com.demircantv.core.merge.Channel
 
 private const val FAVORITES = MainViewModel.FAVORITES_GROUP
+private const val RECENT = MainViewModel.RECENT_GROUP
 
 /**
- * The live list's chips: all, favourites, the user's own categories (empty ones too), then every
- * group of the list (a merged channel counts in each of its groups).
+ * The live list's chips: all, favourites, the channels watched last (when there are any), the
+ * user's own categories (empty ones too), then every group of the list (a merged channel counts in
+ * each of its groups).
  */
-internal fun liveChips(lib: Library, favorites: Set<String>, custom: List<String> = emptyList()): List<ChipItem> {
+internal fun liveChips(lib: Library, favorites: Set<String>, custom: List<String> = emptyList(), recent: Int = 0): List<ChipItem> {
     val groups = lib.channels.flatMap { it.groups }.groupingBy { it }.eachCount()
     val listGroups = groups.keys.filterNot { it in custom }
     val short = shortNames(listGroups)
-    return listOf(
+    return listOfNotNull(
         ChipItem(null, "Tümü", lib.channels.size),
         ChipItem(FAVORITES, "Favoriler", lib.channels.count { it.id in favorites }),
+        ChipItem(RECENT, "Son izlenenler", recent).takeIf { recent > 0 },
     ) + custom.map { ChipItem(it, it, groups[it] ?: 0) } +
         listGroups.map { name -> ChipItem(name, short[name] ?: name, groups.getValue(name)) }
+}
+
+/**
+ * The channels watched last, the last first. While "Son izlenenler" is chosen its order holds
+ * still, so a channel tapped there does not jump to the top under the finger.
+ */
+@Composable
+internal fun rememberRecent(vm: MainViewModel, lib: Library, group: String?): List<Channel> {
+    val ids by vm.recentChannels.collectAsStateWithLifecycle()
+    val held = remember(group == RECENT, ids.isEmpty()) { ids }
+    val order = if (group == RECENT) held else ids
+    return remember(lib, order) { vm.recentChannelsOf(lib, order) }
 }
 
 internal fun inLiveGroup(channel: Channel, group: String?, favorites: Set<String>): Boolean = when (group) {
@@ -168,15 +184,22 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     val group = vm.liveGroup?.takeUnless { it in hidden }
 
     val numbers = remember(lib) { lib.channels.withIndex().associate { it.value.id to it.index + 1 } }
-    val chips = remember(lib, favorites, custom) { liveChips(lib, favorites, custom) }
-    val shown = rememberShown(lib, query, group, favorites, typing = query.isNotEmpty()) {
-        filterItems(
-            lib.channels,
-            query,
-            groupChosen = group != null,
-            inGroup = { ch -> inLiveGroup(ch, group, favorites) },
-            text = { it.searchText },
-        )
+    val recent = rememberRecent(vm, lib, group)
+    val chips = remember(lib, favorites, custom, recent) { liveChips(lib, favorites, custom, recent.size) }
+    val shown = rememberShown(lib, query, group, favorites, recent, typing = query.isNotEmpty()) {
+        if (group == RECENT) {
+            // In the order they were watched; a search there looks through the whole list too.
+            val ids = recent.mapTo(HashSet()) { it.id }
+            filterItems(if (query.isBlank()) recent else lib.channels, query, groupChosen = true, inGroup = { it.id in ids }, text = { it.searchText })
+        } else {
+            filterItems(
+                lib.channels,
+                query,
+                groupChosen = group != null,
+                inGroup = { ch -> inLiveGroup(ch, group, favorites) },
+                text = { it.searchText },
+            )
+        }
     }
     // Previous / next channel follow what the list shows.
     LaunchedEffect(shown) { vm.setZapOrder(shown.all.map { it.id }) }
@@ -214,6 +237,7 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
                                 when {
                                     query.isNotBlank() -> "“${query.trim()}” için kanal bulunamadı."
                                     group == FAVORITES -> "Henüz favori yok. Bir kanalın yanındaki yıldıza dokun."
+                                    group == RECENT -> "Henüz izlenen kanal yok."
                                     lib.channels.isEmpty() -> "Bu listede canlı kanal yok."
                                     group in custom -> "Bu kategoride henüz kanal yok. Bir kanala basılı tut, “Kategoriler”den ekle."
                                     else -> "Bu grupta kanal yok."
@@ -330,8 +354,13 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boole
         }
         if (ui.active && ui.isLive) {
             Text(ui.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            SourceChip(vm, Dtv.TextSoft, 15)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SourceChip(vm, Dtv.TextSoft, 15)
+                SleepPill(vm)
+            }
+            val recentIds by vm.recentChannels.collectAsStateWithLifecycle()
+            val before = remember(channelId, recentIds, lib) { vm.previousChannel() }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = vm::openFullscreen,
                     colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
@@ -350,6 +379,17 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boole
                 }
                 OutlinedButton(onClick = vm.player::togglePause) {
                     Icon(painterResource(if (ui.playing) R.drawable.ic_pause else R.drawable.ic_play), contentDescription = if (ui.playing) "Duraklat" else "Oynat", modifier = Modifier.size(20.dp))
+                }
+                before?.let { ch ->
+                    // Back to the channel watched before; pressed again, back here.
+                    OutlinedButton(onClick = vm::playPrevious, modifier = Modifier.widthIn(max = 260.dp)) {
+                        Icon(painterResource(R.drawable.ic_history), contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(ch.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                OutlinedButton(onClick = { vm.sleepDialogOpen = true }) {
+                    Icon(painterResource(R.drawable.ic_bedtime), contentDescription = "Uyku zamanlayıcısı", modifier = Modifier.size(20.dp))
                 }
             }
         }

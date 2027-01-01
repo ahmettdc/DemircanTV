@@ -14,6 +14,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -344,6 +345,67 @@ class LaunchTest {
         compose.onNodeWithText("Canlı TV").performClick()
         compose.waitUntil(5_000) { vm.screen == Screen.Home && vm.tab == HomeTab.LIVE }
         waitFor("Show TV")
+    }
+
+    @Test
+    fun theStartScreenGoesOnWhereYouLeftOff() {
+        waitFor("Liste ekle")
+        loadSample()
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        val lib = vm.library.value!!
+        val film = lib.movies.first { it.title == "Kara Şövalye" }
+        try {
+            fun channel(name: String) = lib.channels.first { it.name == name }
+            compose.runOnUiThread { vm.playChannel(channel("NTV")) }
+            compose.waitUntil(5_000) { vm.recentChannels.value.firstOrNull() == channel("NTV").id }
+            compose.runOnUiThread { vm.playChannel(channel("Show TV")) }
+            compose.waitUntil(5_000) { vm.recentChannels.value.firstOrNull() == channel("Show TV").id }
+            // The channel watched before, one tap away; pressed again, back.
+            assertEquals("NTV", vm.previousChannel()?.name)
+            waitFor("Son izlenenler")
+            compose.runOnUiThread { vm.playPrevious() }
+            compose.waitUntil(5_000) { vm.currentChannelId == channel("NTV").id }
+            // On a thread of its own, as the other tests do: a write waited for on the main thread can stall the store.
+            Thread { runBlocking { settings.saveProgress(film.id, 30 * 60_000L, 150 * 60_000L) } }.apply { start(); join() }
+
+            compose.runOnUiThread { vm.back() }
+            waitFor("İzlemeye devam et")
+            waitFor("Son izlenen kanallar")
+            waitFor("2 sa kaldı")
+            shot("00-giris-devam")
+
+            // A long press takes the row off; where it was left is kept.
+            compose.onNodeWithText("2 sa kaldı").performTouchInput { longClick() }
+            waitFor("“Kara Şövalye” satırdan kaldırılsın mı?")
+            compose.onNodeWithText("Kaldır").performClick()
+            // Other tests may have left films part way: only this one goes.
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("2 sa kaldı").fetchSemanticsNodes().isEmpty() }
+            assertEquals(30 * 60_000L, vm.watchProgress.value[film.id]?.positionMs)
+
+            // A recent channel plays in the live tab.
+            compose.onAllNodes(hasText("Show TV") and hasClickAction())[0].performClick()
+            compose.waitUntil(5_000) { vm.screen == Screen.Home && vm.tab == HomeTab.LIVE && vm.currentChannelId == channel("Show TV").id }
+        } finally {
+            Thread { runBlocking { withTimeoutOrNull(5_000) { settings.saveProgress(film.id, 0, 150 * 60_000L) } } }.apply { start(); join() }
+        }
+    }
+
+    @Test
+    fun theSleepTimerStopsPlayback() {
+        waitFor("Liste ekle")
+        loadSample()
+        compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }) }
+        waitFor("Uyku zamanlayıcısı", description = true)
+        compose.onNodeWithContentDescription("Uyku zamanlayıcısı").performClick()
+        waitFor("Seçtiğin süre dolunca", substring = true)
+        shot("21-uyku")
+        compose.onNodeWithText("30 dk").performClick()
+        waitFor("Uyku · 30 dk")
+        assertTrue(vm.sleepAt != null)
+        compose.runOnUiThread { vm.sleepNow() }
+        compose.waitUntil(5_000) { !vm.player.ui.value.active }
+        assertEquals(null, vm.sleepAt)
+        assertTrue(compose.onAllNodesWithText("Uyku · ", substring = true).fetchSemanticsNodes().isEmpty())
     }
 
     @Test

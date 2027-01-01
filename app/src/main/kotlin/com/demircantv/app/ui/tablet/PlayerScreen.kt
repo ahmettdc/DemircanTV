@@ -382,15 +382,20 @@ private fun Controls(
                     }
                 }
                 if (ui.isLive) LiveBadge()
+                SleepPill(vm)
             }
             RoundIcon(R.drawable.ic_subtitles, "Ses ve altyazı") { vm.openTracks() }
             RoundIcon(R.drawable.ic_aspect, if (vm.fillVideo) "Sığdır" else "Doldur") {
                 vm.fillVideo = !vm.fillVideo
                 onPoke()
             }
+            RoundIcon(R.drawable.ic_bedtime, "Uyku zamanlayıcısı") { vm.sleepDialogOpen = true }
             RoundIcon(R.drawable.ic_lock, "Ekranı kilitle", onLock)
             RoundIcon(R.drawable.ic_help, "Dokunma hareketleri", onHelp)
             if (ui.isLive) {
+                // The channel watched before: pressed again, back here (TV remotes' "last channel").
+                val before = remember(vm.currentChannelId, vm.recentChannels.collectAsStateWithLifecycle().value) { vm.previousChannel() }
+                before?.let { RoundIcon(R.drawable.ic_history, "Önceki izlenen: ${it.name}") { vm.playPrevious(); onPoke() } }
                 RoundIcon(R.drawable.ic_list, "Kanallar", onDrawer)
                 RoundIcon(R.drawable.ic_skip_previous, "Önceki kanal") { vm.zap(-1) }
                 RoundIcon(R.drawable.ic_skip_next, "Sonraki kanal") { vm.zap(1) }
@@ -530,8 +535,11 @@ private fun ChannelDrawer(vm: MainViewModel, onClose: () -> Unit) {
     val hidden = vm.hiddenCategories(parental)
     val custom = cats?.custom.orEmpty().filterNot { it in hidden }
     var group by rememberSaveable { mutableStateOf(vm.liveGroup?.takeUnless { it in hidden }) }
-    val chips = remember(lib, favorites, custom) { liveChips(lib, favorites, custom) }
-    val channels = remember(lib, group, favorites) { lib.channels.filter { inLiveGroup(it, group, favorites) } }
+    val recent = rememberRecent(vm, lib, group)
+    val chips = remember(lib, favorites, custom, recent) { liveChips(lib, favorites, custom, recent.size) }
+    val channels = remember(lib, group, favorites, recent) {
+        if (group == MainViewModel.RECENT_GROUP) recent else lib.channels.filter { inLiveGroup(it, group, favorites) }
+    }
     val numbers = remember(lib) { lib.channels.withIndex().associate { it.value.id to it.index + 1 } }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = channels.indexOfFirst { it.id == vm.currentChannelId }.coerceAtLeast(0))
     BoxWithConstraints {
@@ -569,7 +577,17 @@ private fun ChannelDrawer(vm: MainViewModel, onClose: () -> Unit) {
                         locked = parental.active && vm.isLocked(ch),
                     )
                 }
-                if (channels.isEmpty()) item { EmptyNote(if (group == MainViewModel.FAVORITES_GROUP) "Henüz favori yok." else "Bu kategoride kanal yok.") }
+                if (channels.isEmpty()) {
+                    item {
+                        EmptyNote(
+                            when (group) {
+                                MainViewModel.FAVORITES_GROUP -> "Henüz favori yok."
+                                MainViewModel.RECENT_GROUP -> "Henüz izlenen kanal yok."
+                                else -> "Bu kategoride kanal yok."
+                            },
+                        )
+                    }
+                }
             }
             Text("Dokun: aç · basılı tut: seçenekler · yayın arkada sürer", color = Dtv.Muted, fontSize = 13.sp)
         }

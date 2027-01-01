@@ -193,6 +193,21 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         settings.watchProgress.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
     /** The film or episode playing, for saving where it was left. */
     private var playingVodId: String? = null
+    /** The episode playing: its series id, season and number, saved with where it was left. */
+    private var playingEpisode: Triple<String, Int, Int>? = null
+
+    /** Channel ids, the last watched first. */
+    val recentChannels: StateFlow<List<String>> =
+        settings.recentChannels.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val dismissedContinue: StateFlow<Set<String>> =
+        settings.dismissedContinue.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    /** "İzlemeye devam et" on the start screen. */
+    val continueWatching: StateFlow<List<ContinueItem>> =
+        combine(library, watchProgress, dismissedContinue) { lib, progress, dismissed ->
+            lib?.let { ContinueWatching.items(it, progress, dismissed) }.orEmpty()
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    /** An episode chosen in "İzlemeye devam et" before its series' episodes were fetched: it starts once they are. */
+    private var pendingEpisodeId: String? = null
 
     init {
         viewModelScope.launch {
@@ -655,6 +670,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     private fun startEpisode(series: Series, episode: Episode) {
         playVod(episode.id, "${series.title} · S${episode.season} B${episode.number}", episode.source)
+        playingEpisode = Triple(series.id, episode.season, episode.number)
         currentEpisode = series.id to episode.id
         saved[KEY_EPISODE] = "${series.id}\t${episode.id}"
     }
@@ -683,6 +699,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         currentEpisode = null
         forgetVod()
         playingVodId = id
+        playingEpisode = null
         val startMs = if (playerPrefs.value.resume) watchProgress.value[id]?.resumeAtMs ?: 0L else 0L
         player.play(title, listOf(source), live = false, startMs = startMs)
         openPlayer()
@@ -692,7 +709,8 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     private fun saveProgress() {
         val id = playingVodId ?: return
         val (position, length) = player.vodProgress() ?: return
-        viewModelScope.launch { settings.saveProgress(id, position, length) }
+        val episode = playingEpisode
+        viewModelScope.launch { settings.saveProgress(id, position, length, episode) }
     }
 
     /** Stops whatever plays (the mini player's ✕ too). */
@@ -700,6 +718,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         saveProgress()
         forgetVod()
         playingVodId = null
+        playingEpisode = null
         currentEpisode = null
         currentChannelId = null
         player.stop()
@@ -784,7 +803,107 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             val result = repo.loadEpisodes(account, seriesId)
             if (episodesLoading == seriesId) episodesLoading = null
             episodesError = result.exceptionOrNull()?.message
+            // Chosen in "İzlemeye devam et": it starts, as long as its series is still the one open.
+            val wanted = pendingEpisodeId ?: return@launch
+            pendingEpisodeId = null
+            if ((screen as? Screen.SeriesDetail)?.seriesId != seriesId) return@launch
+            val series = library.value?.series?.firstOrNull { it.id == seriesId } ?: return@launch
+            series.episodes.firstOrNull { it.id == wanted }?.let { startEpisode(series, it) }
         }
+    }
+
+    // ---------------------------------------------------------------- continue watching, recent channels
+
+    fun openContinue(item: ContinueItem) {
+        item.movie?.let { playMovie(it); return }
+        val series = item.series ?: return
+        val episode = item.episode
+        if (episode != null) {
+            playEpisode(series, episode)
+            return
+        }
+        guard(isLocked(series), series.title) {
+            pendingEpisodeId = item.episodeId
+            showSeries(series)
+            if (series.xtreamId == null || series.episodes.isNotEmpty()) pendingEpisodeId = null
+        }
+    }
+
+    /** Takes a row off "İzlemeye devam et"; where it was left is kept. */
+    fun dismissContinue(item: ContinueItem) {
+        viewModelScope.launch { settings.dismissContinue(item.key) }
+    }
+
+    /** The channels watched last that are in this list, the last first. */
+    fun recentChannelsOf(lib: Library, ids: List<String>): List<Channel> {
+        if (ids.isEmpty()) return emptyList()
+        val byId = lib.channels.associateBy { it.id }
+        return ids.mapNotNull { byId[it] }
+    }
+
+    /** The channel watched before the one playing (not a locked one), for "Önceki izlenen". */
+    fun previousChannel(): Channel? {
+        val channels = library.value?.channels ?: return null
+        return recentChannels.value.asSequence()
+            .filter { it != currentChannelId }
+            .mapNotNull { id -> channels.firstOrNull { it.id == id } }
+            .firstOrNull { !isLocked(it) }
+    }
+
+    /** Back to the channel watched before: pressed again, back to this one. */
+    fun playPrevious() {
+        previousChannel()?.let { playChannel(it) }
+    }
+
+    /** A channel picked on the start screen: it plays in the live tab. */
+    fun playFromStart(channel: Channel) {
+        tab = HomeTab.LIVE
+        screen = Screen.Home
+        playChannel(channel)
+    }
+
+    // ---------------------------------------------------------------- sleep timer
+
+    /** When the sleep timer stops playback (System.currentTimeMillis), or null while it is off. */
+    var sleepAt by mutableStateOf<Long?>(null)
+        private set
+    /** The last minute before the sleep timer stops playback: a note offers more time. */
+    var sleepWarning by mutableStateOf(false)
+        private set
+    var sleepDialogOpen by mutableStateOf(false)
+    private var sleepJob: Job? = null
+
+    /** Stops playback in [minutes]; null turns the timer off. */
+    fun setSleepTimer(minutes: Int?) {
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepAt = null
+        sleepWarning = false
+        if (minutes == null || minutes <= 0) return
+        val length = minutes * 60_000L
+        sleepAt = System.currentTimeMillis() + length
+        sleepJob = viewModelScope.launch {
+            if (length > SLEEP_WARNING_MS) {
+                delay(length - SLEEP_WARNING_MS)
+                sleepWarning = true
+                delay(SLEEP_WARNING_MS)
+            } else {
+                delay(length)
+            }
+            sleepNow()
+        }
+    }
+
+    /** The timer's end: what plays stops (a film keeps where it was), and the screen may turn off. */
+    @androidx.annotation.VisibleForTesting
+    internal fun sleepNow() {
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepAt = null
+        sleepWarning = false
+        val wasPlayer = screen == Screen.Player
+        stopPlayback()
+        if (wasPlayer) screen = returnTo
     }
 
     // ---------------------------------------------------------------- navigation
@@ -1026,6 +1145,9 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         private const val PIN_WAIT_MS = 30_000L
         /** The "Favoriler" chip's key among the group names. */
         const val FAVORITES_GROUP = "\u0000fav"
+        /** The live list's "Son izlenenler". */
+        const val RECENT_GROUP = "\u0000recent"
+        private const val SLEEP_WARNING_MS = 60_000L
         private const val UPDATE_EVERY_MS = 20 * 60 * 60 * 1000L
         private const val UPDATE_LOOK_MS = 60 * 60 * 1000L
         private const val SUBTITLE_DIR = "subtitles"

@@ -247,7 +247,7 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
                                     group == RECENT -> "Henüz izlenen kanal yok."
                                     lib.channels.isEmpty() -> "Bu listede canlı kanal yok."
                                     group in custom -> "Bu kategoride henüz kanal yok. Bir kanala basılı tut, “Kategoriler”den ekle."
-                                    else -> "Bu grupta kanal yok."
+                                    else -> "Bu kategoride kanal yok."
                                 },
                             )
                         }
@@ -446,8 +446,9 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boole
             } else {
                 Spacer(Modifier.weight(1f))
             }
-            Text("Dokun: oynat · basılı tut: kategori ve kaynaklar · görüntüye dokun: tam ekran", color = Dtv.Muted, fontSize = 14.sp)
         }
+        // Upright too: a long press is the only way to a channel's categories and sources, so it is said.
+        Text("Dokun: oynat · basılı tut: kategori ve kaynaklar · görüntüye dokun: tam ekran", color = Dtv.Muted, fontSize = 14.sp)
     }
 }
 

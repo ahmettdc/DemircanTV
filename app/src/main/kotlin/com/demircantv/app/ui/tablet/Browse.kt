@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -24,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -49,6 +51,8 @@ import com.demircantv.core.util.Search
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.text.NumberFormat
+import java.util.Locale
 
 /** What a list shows: the matches in the chosen group, then (while searching) those in other groups. */
 data class Shown<T>(val inGroup: List<T>, val elsewhere: List<T>) {
@@ -101,15 +105,38 @@ fun shortNames(names: Collection<String>): Map<String, String> {
     }
 }
 
+/** A count the Turkish way: 12.345. */
+internal fun trNumber(n: Int): String = NumberFormat.getIntegerInstance(Locale.forLanguageTag("tr")).format(n)
+
 data class ChipItem(val key: String?, val label: String, val count: Int? = null)
+
+/** What the chips are called in the list of them: groups, or a series' seasons. */
+data class ChipWords(val title: String, val search: String, val none: String) {
+    companion object {
+        val GROUPS = ChipWords("Gruplar", "Grup ara", "Bu adla grup yok.")
+        val SEASONS = ChipWords("Sezonlar", "Sezon ara", "Bu adla sezon yok.")
+    }
+}
 
 /** A row of filter chips; with many groups, a "Gruplar" chip first opens the whole list. */
 @Composable
-fun ChipRow(items: List<ChipItem>, selected: String?, onSelect: (String?) -> Unit, modifier: Modifier = Modifier) {
+fun ChipRow(items: List<ChipItem>, selected: String?, onSelect: (String?) -> Unit, modifier: Modifier = Modifier, words: ChipWords = ChipWords.GROUPS) {
     var listOpen by rememberSaveable { mutableStateOf(false) }
     val many = items.size > MANY_CHIPS
+    val state = rememberLazyListState()
+    // A chip chosen from the list may be far along the row: bring it into view.
+    LaunchedEffect(selected, items) {
+        val index = items.indexOfFirst { it.key == selected }.takeIf { it >= 0 } ?: return@LaunchedEffect
+        val at = index + if (many) 1 else 0
+        val info = state.layoutInfo
+        val seen = info.visibleItemsInfo.firstOrNull { it.index == at }
+        if (seen == null || seen.offset < info.viewportStartOffset || seen.offset + seen.size > info.viewportEndOffset) {
+            state.animateScrollToItem((at - 1).coerceAtLeast(0))
+        }
+    }
     LazyRow(
         modifier = modifier,
+        state = state,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(horizontal = 2.dp),
     ) {
@@ -118,24 +145,24 @@ fun ChipRow(items: List<ChipItem>, selected: String?, onSelect: (String?) -> Uni
                 Chip(on = false, onClick = { listOpen = true }) {
                     Icon(painterResource(R.drawable.ic_list), contentDescription = null, tint = Dtv.TextSoft)
                     Spacer(Modifier.width(6.dp))
-                    Text("Gruplar · ${items.size}", color = Dtv.TextSoft, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${words.title} · ${trNumber(items.size)}", color = Dtv.TextSoft, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-        // The chosen chip comes right after "Tümü" etc. when it was picked from the list.
+        // A chip picked from the list is scrolled into view (above).
         items(items, key = { it.key ?: "\u0000all" }) { item ->
             val on = item.key == selected
             Chip(on = on, onClick = { onSelect(item.key) }) {
                 Text(item.label, color = if (on) Dtv.AccentText else Dtv.TextSoft, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 item.count?.let {
                     Spacer(Modifier.width(6.dp))
-                    Text("$it", color = if (on) Dtv.AccentText.copy(alpha = 0.75f) else Dtv.Muted, fontSize = 14.sp)
+                    Text(trNumber(it), color = if (on) Dtv.AccentText.copy(alpha = 0.75f) else Dtv.Muted, fontSize = 14.sp)
                 }
             }
         }
     }
     if (listOpen) {
-        GroupListDialog(items, selected, onSelect = { onSelect(it); listOpen = false }, onDismiss = { listOpen = false })
+        GroupListDialog(items, selected, words, onSelect = { onSelect(it); listOpen = false }, onDismiss = { listOpen = false })
     }
 }
 
@@ -156,9 +183,9 @@ private fun Chip(on: Boolean, onClick: () -> Unit, content: @Composable () -> Un
     ) { content() }
 }
 
-/** Every group, with a search box: forty chips in one row are hard to find in. */
+/** Every group (or season), with a search box: forty chips in one row are hard to find in. */
 @Composable
-private fun GroupListDialog(items: List<ChipItem>, current: String?, onSelect: (String?) -> Unit, onDismiss: () -> Unit) {
+private fun GroupListDialog(items: List<ChipItem>, current: String?, words: ChipWords, onSelect: (String?) -> Unit, onDismiss: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val shown = remember(items, query) {
         val words = Search.words(query)
@@ -168,10 +195,10 @@ private fun GroupListDialog(items: List<ChipItem>, current: String?, onSelect: (
         onDismissRequest = onDismiss,
         containerColor = Dtv.Panel,
         modifier = Modifier.widthIn(max = 640.dp),
-        title = { Text("Gruplar", color = Color.White, fontWeight = FontWeight.ExtraBold) },
+        title = { Text(words.title, color = Color.White, fontWeight = FontWeight.ExtraBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SearchField(query, { query = it }, "Grup ara", Modifier.fillMaxWidth())
+                SearchField(query, { query = it }, words.search, Modifier.fillMaxWidth())
                 LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(shown, key = { it.key ?: "\u0000all" }) { item ->
                         val on = item.key == current
@@ -183,7 +210,7 @@ private fun GroupListDialog(items: List<ChipItem>, current: String?, onSelect: (
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (on) Dtv.AccentSoft else Dtv.PanelHigh)
                                 .semantics { selected = on }
-                                .clickable { onSelect(item.key) }
+                                .clickable(role = Role.Tab) { onSelect(item.key) }
                                 .padding(horizontal = 16.dp),
                         ) {
                             Text(
@@ -195,10 +222,10 @@ private fun GroupListDialog(items: List<ChipItem>, current: String?, onSelect: (
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            item.count?.let { Text("$it", color = Dtv.Muted, fontSize = 15.sp) }
+                            item.count?.let { Text(trNumber(it), color = Dtv.Muted, fontSize = 15.sp) }
                         }
                     }
-                    if (shown.isEmpty()) item { EmptyNote("Bu adla grup yok.") }
+                    if (shown.isEmpty()) item { EmptyNote(words.none) }
                 }
             }
         },
@@ -238,7 +265,7 @@ fun EmptyNote(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun ElsewhereHeading(count: Int) {
     Text(
-        "Diğer gruplarda · $count",
+        "Diğer gruplarda · ${trNumber(count)}",
         color = Dtv.Muted,
         fontSize = 15.sp,
         fontWeight = FontWeight.Bold,

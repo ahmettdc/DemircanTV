@@ -4,7 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,12 +14,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -100,7 +102,7 @@ fun TracksDialog(vm: MainViewModel) {
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(24.dp))
                                 .background(if (on) Dtv.Accent else Dtv.Ground)
-                                .clickable(role = Role.RadioButton) { vm.player.setSpeed(s) }
+                                .selectable(selected = on, role = Role.RadioButton) { vm.player.setSpeed(s) }
                                 .padding(horizontal = 18.dp, vertical = 13.dp),
                         )
                     }
@@ -162,10 +164,16 @@ private fun Option(label: String, detail: String, selected: Boolean, enabled: Bo
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) Dtv.AccentSoft else Dtv.Ground)
             .then(if (selected) Modifier.border(1.dp, Dtv.Accent, RoundedCornerShape(12.dp)) else Modifier)
-            .clickable(enabled = enabled, onClick = onClick)
+            // One choice of several: read out as a radio button, chosen or not.
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Text(if (selected) "●" else "○", color = if (selected) Dtv.Accent else Dtv.Muted, fontSize = 16.sp)
+        RadioButton(
+            selected = selected,
+            onClick = null, // the row handles it: one target, one announcement
+            enabled = enabled,
+            colors = RadioButtonDefaults.colors(selectedColor = Dtv.Accent, unselectedColor = Dtv.Muted),
+        )
         Text(
             label,
             color = if (enabled) Color.White else Dtv.Muted,

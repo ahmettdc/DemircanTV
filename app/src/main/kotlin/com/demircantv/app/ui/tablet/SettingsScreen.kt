@@ -84,10 +84,13 @@ fun SettingsScreen(vm: MainViewModel, shown: Library, modifier: Modifier) {
         val wide = maxWidth >= 840.dp
         val section = vm.settingsSection
         if (wide) {
+            // The small player sits in the bottom right corner: the section keeps clear of it, so
+            // the switches and buttons on the right stay in reach.
+            val miniRoom = if (LocalBottomInset.current > 0.dp) MINI_PLAYER_ROOM else 0.dp
             Row(Modifier.fillMaxSize()) {
                 SectionList(vm, section ?: SettingsSection.LISTS, Modifier.width(300.dp).fillMaxHeight())
                 // A line of text wider than this is hard to read on the 14.6" screen.
-                Section(vm, lib, section ?: SettingsSection.LISTS, back = null, Modifier.weight(1f).fillMaxHeight().widthIn(max = 960.dp))
+                Section(vm, lib, section ?: SettingsSection.LISTS, back = null, Modifier.weight(1f).fillMaxHeight().padding(end = miniRoom).widthIn(max = 960.dp))
             }
         } else if (section == null) {
             SectionList(vm, null, Modifier.fillMaxSize())
@@ -106,7 +109,8 @@ private fun SectionList(vm: MainViewModel, selected: SettingsSection?, modifier:
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text("Ayarlar", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, modifier = Modifier.padding(start = 8.dp, bottom = 12.dp))
-        SettingsSection.entries.forEach { s ->
+        // "Eşitleme" comes with the TV app.
+        SettingsSection.entries.filter { it != SettingsSection.SYNC }.forEach { s ->
             val on = s == selected
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -156,6 +160,10 @@ private fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, b
         CategoriesSection(vm, lib, back, modifier)
         return
     }
+    if (section == SettingsSection.PARENTAL) {
+        ParentalSection(vm, lib, back, modifier)
+        return
+    }
     Column(
         modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -165,19 +173,11 @@ private fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, b
             SettingsSection.LISTS -> ListsSection(vm, lib)
             SettingsSection.PLAYER -> PlayerSection(vm)
             SettingsSection.GUIDE -> GuideSection(vm)
-            SettingsSection.PARENTAL -> ParentalSection(vm, lib)
             SettingsSection.LOOK -> LookSection(vm)
             SettingsSection.BACKUP -> BackupSection(vm)
-            SettingsSection.SYNC -> Card {
-                Text("TV ile eşitleme", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "TV uygulaması 2. aşamada gelince favoriler, kaldığın yerler ve grup düzenlemeleri ev ağında tablet ile TV arasında eşitlenecek.",
-                    color = Dtv.Muted,
-                    fontSize = 15.sp,
-                )
-            }
             SettingsSection.ABOUT -> AboutSection(vm)
-            SettingsSection.GROUPS -> Unit
+            // Not listed until there is something to sync; the others have pages of their own.
+            SettingsSection.SYNC, SettingsSection.GROUPS, SettingsSection.PARENTAL -> Unit
         }
         Spacer(Modifier.height(LocalBottomInset.current))
     }
@@ -235,7 +235,11 @@ private fun ListsSection(vm: MainViewModel, lib: Library) {
                     }
                     if (active) {
                         val st = lib.stats
-                        Text("${st.channels} kanal · ${st.movies} film · ${st.series} dizi · ${st.mergedChannels} kanal birleşti", color = Dtv.Muted, fontSize = 15.sp)
+                        Text(
+                            "${trNumber(st.channels)} kanal · ${trNumber(st.movies)} film · ${trNumber(st.series)} dizi · ${trNumber(st.mergedChannels)} kanal birleşti",
+                            color = Dtv.Muted,
+                            fontSize = 15.sp,
+                        )
                     }
                     Text(
                         when (config.kind) {
@@ -253,7 +257,7 @@ private fun ListsSection(vm: MainViewModel, lib: Library) {
                 // The last refresh's outcome: a failed one keeps the saved list, and says why.
                 when (val s = importState) {
                     is ImportState.Running -> Text("Yenileniyor: ${s.step.title.lowercase()}", color = Dtv.Muted, fontSize = 14.sp)
-                    is ImportState.Failed -> Text("Son yenileme olmadı: ${s.message} Son kayıtlı liste kullanılıyor.", color = Dtv.AccentText, fontSize = 14.sp)
+                    is ImportState.Failed -> Text("Liste yenilenemedi: ${s.message} Son kayıtlı liste kullanılıyor.", color = Dtv.AccentText, fontSize = 14.sp)
                     else -> Unit
                 }
             }
@@ -322,12 +326,23 @@ private fun ListsSection(vm: MainViewModel, lib: Library) {
         )
     }
     val choices by vm.choices.collectAsStateWithLifecycle()
+    var unsplitting by remember { mutableStateOf(false) }
     if (choices.splitKeys.isNotEmpty()) {
         Card {
             Text("Ayrı kanal yapılan kaynaklar: ${choices.splitKeys.size}", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Text("Kaynaklar ekranında ayırdığın kaynaklar kendi kanallarında duruyor. Tek tek geri katmak için o kanala basılı tut.", color = Dtv.Muted, fontSize = 14.sp)
-            OutlinedButton(onClick = vm::unsplitAll) { Text("Hepsini kanallarına geri kat") }
+            OutlinedButton(onClick = { unsplitting = true }) { Text("Hepsini kanallarına geri kat") }
         }
+    }
+    if (unsplitting) {
+        AlertDialog(
+            onDismissRequest = { unsplitting = false },
+            containerColor = Dtv.Panel,
+            title = { Text("Hepsi kanallarına geri katılsın mı?", color = Color.White, fontWeight = FontWeight.ExtraBold) },
+            text = { Text("Ayırdığın ${choices.splitKeys.size} kaynak yeniden eski kanalının kaynağı olur; ayrı kanalları listeden kalkar.", color = Dtv.TextSoft) },
+            confirmButton = { TextButton(onClick = { vm.unsplitAll(); unsplitting = false }) { Text("Geri kat") } },
+            dismissButton = { TextButton(onClick = { unsplitting = false }) { Text("Vazgeç") } },
+        )
     }
 }
 
@@ -394,7 +409,8 @@ private fun LookSection(vm: MainViewModel) {
     Card {
         SwitchRow(
             "Açılışta seçim ekranı",
-            "Uygulama Canlı TV, Filmler ve Diziler seçimiyle açılır. Kapalıyken doğrudan Canlı TV açılır ve son kanal başlar.",
+            "Uygulama Canlı TV, Filmler ve Diziler seçimiyle açılır. Kapalıyken doğrudan Canlı TV açılır ve son kanal başlar; " +
+                "“İzlemeye devam et” Filmler ve Diziler'in başında, son kanallar Canlı TV'de “Son izlenenler”de durur.",
             look.startChooser,
         ) { vm.saveLookPrefs(look.copy(startChooser = it)) }
     }
@@ -576,6 +592,9 @@ internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChan
         )
     }
 }
+
+/** The small player's width and margin (MiniPlayer.kt), less the section's own margin. */
+private val MINI_PLAYER_ROOM = 300.dp
 
 private fun sizeText(bytes: Long): String = String.format(Locale.forLanguageTag("tr"), "%.1f MB", bytes / 1048576.0)
 

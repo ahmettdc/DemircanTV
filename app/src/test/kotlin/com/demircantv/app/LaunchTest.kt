@@ -149,7 +149,7 @@ class LaunchTest {
             channelRow("Show TV").performTouchInput { longClick() }
             waitFor("Kategoriler")
             compose.onNodeWithText("Kategoriler").performClick()
-            waitFor("“Show TV” hangi kategorilerde görünsün?")
+            waitFor("“Show TV” hangi gruplarda görünsün?", substring = true)
             compose.onNodeWithText("Yeni kategori").performTextInput("Formula 1")
             compose.onNodeWithText("Ekle").performClick()
             compose.waitUntil(10_000) { groupsOf("Show TV") == listOf("Ulusal", "Formula 1") }
@@ -177,6 +177,8 @@ class LaunchTest {
             compose.onNodeWithText("Bitti").performClick()
             waitFor("elle: 1 kanal çıkarıldı", substring = true)
             compose.onNodeWithText("Listedeki haline dön").performClick()
+            waitFor("“Ulusal” listedeki haline dönsün mü?") // asked first: it undoes every change by hand
+            compose.onNodeWithText("Dön").performClick()
             compose.waitUntil(10_000) { groupsOf("TRT 1") == listOf("Ulusal") }
 
             // Rename, then delete: the channel stays in its own group.
@@ -222,7 +224,7 @@ class LaunchTest {
             compose.onNode(hasText("Yeni PIN (tekrar)") and editable).performTextInput("1234")
             compose.onNodeWithText("Kaydet").performClick()
             compose.waitUntil(10_000) { vm.parental.value.hasPin }
-            waitFor("Kilitli kategoriler · 0")
+            waitFor("Kilitli gruplar · 0")
             compose.onNodeWithText("Haber").performClick()
             compose.waitUntil(10_000) { vm.parental.value.locked == setOf("Haber") }
             shot("17-ebeveyn-kilidi")
@@ -371,6 +373,10 @@ class LaunchTest {
             waitFor("2 sa kaldı")
             shot("00-giris-devam")
 
+            // Its ✕ asks the same question as a long press.
+            compose.onNodeWithContentDescription("“Kara Şövalye” satırdan kaldır").performClick()
+            waitFor("“Kara Şövalye” satırdan kaldırılsın mı?")
+            compose.onNodeWithText("Vazgeç").performClick()
             // A long press takes the row off; where it was left is kept.
             compose.onNodeWithText("2 sa kaldı").performTouchInput { longClick() }
             waitFor("“Kara Şövalye” satırdan kaldırılsın mı?")
@@ -737,7 +743,7 @@ class LaunchTest {
         compose.onNodeWithContentDescription("B2: izlendi olarak işaretle").performClick()
         compose.waitUntil(5_000) { watched(second.id) && !watched(first.id) }
         waitFor("2 bölümden 1 izlendi")
-        compose.onNodeWithText("Sezonu izlendi işaretle").performClick()
+        compose.onNodeWithText("Sezonu izlendi olarak işaretle").performClick()
         compose.waitUntil(5_000) { watched(first.id) && watched(second.id) }
         shot("29-elle-izlendi")
         compose.onNodeWithText("Sezonun işaretlerini kaldır").performClick()
@@ -747,9 +753,9 @@ class LaunchTest {
         compose.onNodeWithText("2. Sezon").performClick()
         waitFor("1 bölümden 0 izlendi")
         compose.onNodeWithText("B1 · ", substring = true).performTouchInput { longClick() }
-        waitFor("Buraya kadar hepsini izlendi işaretle")
+        waitFor("Buraya kadar hepsini izlendi olarak işaretle")
         shot("29-izlendi-menusu")
-        compose.onNodeWithText("Buraya kadar hepsini izlendi işaretle").performClick()
+        compose.onNodeWithText("Buraya kadar hepsini izlendi olarak işaretle").performClick()
         compose.waitUntil(5_000) { watched(first.id) && watched(second.id) && watched(third.id) }
         // The last one marked counts as the last watched: the series is not offered again from its start.
         assertTrue(vm.continueWatching.value.none { it.series?.id == series.id && it.episode?.id == first.id })
@@ -766,6 +772,54 @@ class LaunchTest {
     }
 
     @Test
+    fun aWatchedMarkCanBeUndoneAndKeepsThePlace() {
+        waitFor("Liste ekle")
+        loadSample()
+        val lib = vm.library.value!!
+        val series = lib.series.first()
+        val (first, second) = series.episodes
+        val film = lib.movies.first { it.title.startsWith("Kış") }
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        val ids = (series.episodes.map { it.id } + film.id).map { it to null }
+        try {
+            offMain {
+                settings.setWatched(ids, watched = false)
+                settings.saveProgress(film.id, 20 * 60_000L, 45 * 60_000L)
+            }
+            compose.waitUntil(5_000) { vm.watchProgress.value[film.id]?.positionMs == 20 * 60_000L }
+            val before = vm.watchProgress.value[film.id]
+
+            // The ✓ on a poster marks the film; "Geri al" puts its place back exactly.
+            compose.runOnUiThread { vm.tab = HomeTab.MOVIES }
+            waitFor("Sona gelince kendiliğinden ✓ olur", substring = true)
+            compose.onNodeWithContentDescription("${film.title}: izlendi olarak işaretle").performClick()
+            compose.waitUntil(5_000) { vm.watchProgress.value[film.id]?.finished == true }
+            waitFor("İzlendi olarak işaretlendi")
+            shot("22-izlendi-geri-al")
+            compose.onNodeWithText("Geri al").performClick()
+            compose.waitUntil(5_000) { vm.watchProgress.value[film.id] == before }
+
+            // Marked again, then the mark taken off: back where it was, not to nothing.
+            compose.onNodeWithContentDescription("${film.title}: izlendi olarak işaretle").performClick()
+            compose.waitUntil(5_000) { vm.watchProgress.value[film.id]?.finished == true }
+            compose.onNodeWithContentDescription("${film.title}: izlendi işaretini kaldır").performClick()
+            compose.waitUntil(5_000) { vm.watchProgress.value[film.id] == before }
+            waitFor("İzlendi işareti kaldırıldı")
+
+            // A season at once: "Geri al" takes every mark back.
+            compose.runOnUiThread { vm.openSeries(series) }
+            waitFor("Sezonu izlendi olarak işaretle")
+            compose.onNodeWithText("Sezonu izlendi olarak işaretle").performClick()
+            waitFor("2 bölüm izlendi olarak işaretlendi")
+            compose.onNodeWithText("Geri al").performClick()
+            compose.waitUntil(5_000) { vm.watchProgress.value[first.id] == null && vm.watchProgress.value[second.id] == null }
+        } finally {
+            offMain { settings.setWatched(ids, watched = false) }
+            compose.runOnUiThread { vm.back() }
+        }
+    }
+
+    @Test
     fun aLiveChannelGoesOnInTheMiniPlayer() {
         waitFor("Liste ekle")
         loadSample()
@@ -774,6 +828,17 @@ class LaunchTest {
         compose.onNodeWithContentDescription("Yayını kapat").assertExists()
         compose.onNodeWithContentDescription("Tam ekran: NTV").assertExists()
         shot("22-mini-oynatici")
+        // Settings keeps its switches and buttons clear of the small player.
+        compose.runOnUiThread {
+            vm.settingsSection = SettingsSection.PLAYER
+            vm.tab = HomeTab.SETTINGS
+        }
+        waitFor("Kaldığın yerden devam")
+        shot("17-mini-oynatici")
+        compose.runOnUiThread { vm.settingsSection = SettingsSection.PARENTAL }
+        waitFor("PIN koy")
+        shot("17-ebeveyn-mini")
+        compose.runOnUiThread { vm.settingsSection = null }
         compose.onNodeWithContentDescription("Yayını kapat").performClick()
         compose.waitForIdle()
         assertEquals(false, vm.player.ui.value.active)

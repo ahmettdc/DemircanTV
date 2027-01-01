@@ -1,5 +1,6 @@
 package com.demircantv.app.ui.tablet
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,7 +21,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -198,6 +202,7 @@ private fun ListGroupRow(vm: MainViewModel, g: GroupInfo, edits: CategoryEdits, 
         if (plus > 0) add("$plus kanal eklendi")
         if (minus > 0) add("$minus kanal çıkarıldı")
     }.joinToString(", ")
+    var resetting by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Dtv.Panel).padding(horizontal = 14.dp, vertical = 8.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -220,9 +225,19 @@ private fun ListGroupRow(vm: MainViewModel, g: GroupInfo, edits: CategoryEdits, 
         if (g.type == ContentType.LIVE) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextButton(onClick = onPick) { Text("Kanallar", color = Dtv.TextSoft) }
-                if (plus + minus > 0) TextButton(onClick = { vm.resetCategory(g.name) }) { Text("Listedeki haline dön", color = Dtv.Accent) }
+                if (plus + minus > 0) TextButton(onClick = { resetting = true }) { Text("Listedeki haline dön", color = Dtv.Accent) }
             }
         }
+    }
+    if (resetting) {
+        AlertDialog(
+            onDismissRequest = { resetting = false },
+            containerColor = Dtv.Panel,
+            title = { Text("“${g.name}” listedeki haline dönsün mü?", color = Color.White, fontWeight = FontWeight.ExtraBold) },
+            text = { Text("Elle yaptıkların geri alınır ($hand).", color = Dtv.TextSoft) },
+            confirmButton = { TextButton(onClick = { vm.resetCategory(g.name); resetting = false }) { Text("Dön") } },
+            dismissButton = { TextButton(onClick = { resetting = false }) { Text("Vazgeç") } },
+        )
     }
 }
 
@@ -293,7 +308,7 @@ private fun ChannelPickerDialog(vm: MainViewModel, lib: Library, category: Strin
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(current.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(current.groups.joinToString(" · ").ifEmpty { "Kategorisiz" }, color = Dtv.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(current.groups.joinToString(" · ").ifEmpty { "Grubu yok" }, color = Dtv.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -350,12 +365,17 @@ fun ChannelOptions(vm: MainViewModel) {
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     var page by rememberSaveable(id) { mutableIntStateOf(0) }
     Dialog(onDismissRequest = vm::closeChannelOptions, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // Back on "Kategoriler" goes to the options, not out of the dialog.
+        BackHandler(enabled = page != 0) { page = 0 }
+        // Scrolls when it does not fit: in landscape with the keyboard open, "Tamam" and "Kapat" stay in reach.
         Column(
             Modifier
                 .widthIn(max = 560.dp)
+                .imePadding()
                 .padding(16.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(Dtv.Panel)
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -364,7 +384,7 @@ fun ChannelOptions(vm: MainViewModel) {
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(channel.name, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(channel.groups.joinToString(" · ").ifEmpty { "Kategorisiz" }, color = Dtv.Muted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(channel.groups.joinToString(" · ").ifEmpty { "Grubu yok" }, color = Dtv.Muted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (page == 0) {
@@ -372,7 +392,7 @@ fun ChannelOptions(vm: MainViewModel) {
                 OptionRow(if (fav) R.drawable.ic_star else R.drawable.ic_star_outline, if (fav) "Favorilerden çıkar" else "Favorilere ekle") {
                     vm.toggleFavorite(channel.id)
                 }
-                OptionRow(R.drawable.ic_label, "Kategoriler", "Başka kategoride de göster ya da çıkar") {
+                OptionRow(R.drawable.ic_label, "Kategoriler", "Kendi kategorine ekle, başka grupta da göster ya da çıkar") {
                     if (vm.categoriesGuarded) vm.requirePin("Kategorileri değiştirmek için PIN gir.") { page = 1 } else page = 1
                 }
                 if (channel.sources.size > 1) {
@@ -432,7 +452,7 @@ private fun CategoryChoice(vm: MainViewModel, lib: Library, channel: Channel, ba
         val words = Search.words(query)
         if (words.isEmpty()) names else names.filter { Search.matches(words, Search.text(listOf(it))) }
     }
-    Text("“${channel.name}” hangi kategorilerde görünsün?", color = Dtv.TextSoft, fontSize = 15.sp)
+    Text("“${channel.name}” hangi gruplarda görünsün? Kendi kategorilerin en üstte.", color = Dtv.TextSoft, fontSize = 15.sp)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(
             value = newName,
@@ -457,12 +477,12 @@ private fun CategoryChoice(vm: MainViewModel, lib: Library, channel: Channel, ba
         ) { Text("Ekle", fontWeight = FontWeight.ExtraBold) }
     }
     if (error) Text("Bu ad boş ya da zaten var; varsa aşağıdan işaretle.", color = Dtv.AccentText, fontSize = 14.sp)
-    if (names.size > 10) SearchField(query, { query = it }, "Kategori ara", Modifier.fillMaxWidth())
+    if (names.size > 10) SearchField(query, { query = it }, "Grup ara", Modifier.fillMaxWidth())
     LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         items(shown, key = { it }) { name ->
             CheckRow(name in channel.groups, onToggle = { vm.setCategory(channel, name, it) }) {
                 Text(name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                if (name in custom) Text("senin", color = Dtv.AccentText, fontSize = 13.sp)
+                if (name in custom) Text("kendi kategorin", color = Dtv.AccentText, fontSize = 13.sp)
             }
         }
     }

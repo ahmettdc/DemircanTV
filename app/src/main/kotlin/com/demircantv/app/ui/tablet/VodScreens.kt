@@ -35,6 +35,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -60,6 +67,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.demircantv.app.R
 import com.demircantv.app.data.WatchProgress
+import com.demircantv.app.ui.ContinueItem
 import com.demircantv.app.ui.MainViewModel
 import com.demircantv.app.ui.theme.Dtv
 import com.demircantv.core.library.Library
@@ -68,6 +76,7 @@ import com.demircantv.core.library.Library
 @Composable
 fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     val progress by vm.watchProgress.collectAsStateWithLifecycle()
+    val continueAll by vm.continueWatching.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var group by rememberSaveable { mutableStateOf<String?>(null) }
     val chips = remember(lib) { groupChips(lib.movies.map { it.group }) }
@@ -75,8 +84,9 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         filterItems(lib.movies, query, groupChosen = group != null, inGroup = { it.group == group }, text = { it.searchText })
     }
     VodGrid(
+        vm = vm,
         title = "Filmler",
-        count = "${lib.movies.size} film",
+        count = countText(lib.movies.size, shown.inGroup.size, filtering = group != null || query.isNotBlank(), "film"),
         query = query,
         onQuery = { query = it },
         chips = chips,
@@ -89,12 +99,22 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
             lib.movies.isEmpty() -> "Bu listede film yok."
             else -> "Bu grupta film yok."
         },
+        hint = "Sona gelince kendiliğinden ✓ olur. Elle: afişteki ✓'ye dokun ya da afişe basılı tut.",
+        goOn = remember(continueAll) { continueAll.filter { it.movie != null } },
+        undo = true,
         modifier = modifier,
     ) { m ->
         var menu by remember { mutableStateOf(false) }
         val watched = progress[m.id]?.finished == true
         Box {
-            Poster(m.title, m.year?.toString() ?: m.group, m.poster, progress[m.id], onLongPress = { menu = true }) { vm.playMovie(m) }
+            Poster(
+                m.title,
+                m.year?.toString() ?: m.group,
+                m.poster,
+                progress[m.id],
+                onLongPress = { menu = true },
+                onWatched = { vm.setWatched(m, !watched) },
+            ) { vm.playMovie(m) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Dtv.Panel) {
                 WatchedMenuItem(watched) {
                     menu = false
@@ -108,6 +128,7 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
 /** Series grid; tap opens the series (screen 29). */
 @Composable
 fun SeriesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
+    val continueAll by vm.continueWatching.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var group by rememberSaveable { mutableStateOf<String?>(null) }
     val chips = remember(lib) { groupChips(lib.series.map { it.group }) }
@@ -115,8 +136,9 @@ fun SeriesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         filterItems(lib.series, query, groupChosen = group != null, inGroup = { it.group == group }, text = { it.searchText })
     }
     VodGrid(
+        vm = vm,
         title = "Diziler",
-        count = "${lib.series.size} dizi",
+        count = countText(lib.series.size, shown.inGroup.size, filtering = group != null || query.isNotBlank(), "dizi"),
         query = query,
         onQuery = { query = it },
         chips = chips,
@@ -129,6 +151,7 @@ fun SeriesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
             lib.series.isEmpty() -> "Bu listede dizi yok."
             else -> "Bu grupta dizi yok."
         },
+        goOn = remember(continueAll) { continueAll.filter { it.series != null } },
         modifier = modifier,
     ) { s ->
         // Xtream series get their episodes when opened: until then the group says more than "0 bölüm".
@@ -143,8 +166,13 @@ private fun groupChips(groups: List<String>): List<ChipItem> {
     return listOf(ChipItem(null, "Tümü", groups.size)) + counts.map { (g, n) -> ChipItem(g, short[g] ?: g, n) }
 }
 
+/** "2.345 film", or while a group or a search narrows it, "12 / 2.345 film". */
+private fun countText(total: Int, shown: Int, filtering: Boolean, word: String): String =
+    if (filtering) "${trNumber(shown)} / ${trNumber(total)} $word" else "${trNumber(total)} $word"
+
 @Composable
 private fun <T> VodGrid(
+    vm: MainViewModel,
     title: String,
     count: String,
     query: String,
@@ -156,35 +184,62 @@ private fun <T> VodGrid(
     key: (T) -> String,
     empty: String,
     modifier: Modifier,
+    /** A line on how the grid works, under the chips. */
+    hint: String? = null,
+    /** "İzlemeye devam et" for this tab, at the top while nothing narrows the grid. */
+    goOn: List<ContinueItem> = emptyList(),
+    /** Offers "Geri al" after a watched mark given or taken off here. */
+    undo: Boolean = false,
     cell: @Composable (T) -> Unit,
 ) {
-    Column(modifier.fillMaxHeight().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-            Text(title, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-            Spacer(Modifier.width(12.dp))
-            Text(count, color = Dtv.Muted, fontSize = 15.sp, modifier = Modifier.weight(1f))
-            SearchField(query, onQuery, "Ara", Modifier.widthIn(min = 200.dp, max = 360.dp).weight(1f, fill = false))
-        }
-        ChipRow(chips, group, onGroup)
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(150.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(bottom = 16.dp + LocalBottomInset.current),
-            modifier = Modifier.weight(1f),
-        ) {
-            items(shown.inGroup, key = key) { cell(it) }
-            if (shown.elsewhere.isNotEmpty()) {
-                item(key = "\u0000elsewhere", span = { GridItemSpan(maxLineSpan) }) { ElsewhereHeading(shown.elsewhere.size) }
-                items(shown.elsewhere, key = key) { cell(it) }
+    Box(modifier.fillMaxHeight()) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Text(title, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                Spacer(Modifier.width(12.dp))
+                Text(count, color = Dtv.Muted, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                SearchField(query, onQuery, "Ara", Modifier.widthIn(min = 200.dp, max = 360.dp).weight(1f, fill = false))
             }
-            if (shown.isEmpty) item(key = "\u0000empty", span = { GridItemSpan(maxLineSpan) }) { EmptyNote(empty) }
+            ChipRow(chips, group, onGroup)
+            hint?.let { Text(it, color = Dtv.Muted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(150.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(bottom = 16.dp + LocalBottomInset.current),
+                modifier = Modifier.weight(1f),
+            ) {
+                if (goOn.isNotEmpty() && group == null && query.isBlank()) {
+                    item(key = "\u0000continue", span = { GridItemSpan(maxLineSpan) }) {
+                        ContinueRow(vm, goOn, Modifier.padding(bottom = 6.dp), gap = 10.dp, titleSize = 19.sp)
+                    }
+                }
+                items(shown.inGroup, key = key) { cell(it) }
+                if (shown.elsewhere.isNotEmpty()) {
+                    item(key = "\u0000elsewhere", span = { GridItemSpan(maxLineSpan) }) { ElsewhereHeading(shown.elsewhere.size) }
+                    items(shown.elsewhere, key = key) { cell(it) }
+                }
+                if (shown.isEmpty) item(key = "\u0000empty", span = { GridItemSpan(maxLineSpan) }) { EmptyNote(empty) }
+            }
         }
+        if (undo) WatchUndoHost(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = LocalBottomInset.current))
     }
 }
 
+/**
+ * [onWatched]: a ✓ in the corner marks it watched or takes the mark off (a long press does too,
+ * through [onLongPress]'s menu).
+ */
 @Composable
-private fun Poster(title: String, subtitle: String, image: String?, progress: WatchProgress?, onLongPress: (() -> Unit)? = null, onClick: () -> Unit) {
+private fun Poster(
+    title: String,
+    subtitle: String,
+    image: String?,
+    progress: WatchProgress?,
+    onLongPress: (() -> Unit)? = null,
+    onWatched: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     Column(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongPress, onLongClickLabel = if (onLongPress != null) "İzlendi işareti" else null)) {
         Box(
             modifier = Modifier
@@ -207,12 +262,52 @@ private fun Poster(title: String, subtitle: String, image: String?, progress: Wa
             if (image != null) {
                 AsyncImage(model = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
-            WatchMarks(progress, Modifier.align(Alignment.TopEnd), Modifier.align(Alignment.BottomStart))
+            if (onWatched == null) {
+                WatchMarks(progress, Modifier.align(Alignment.TopEnd), Modifier.align(Alignment.BottomStart))
+            } else {
+                val done = progress?.finished == true
+                WatchMarks(progress?.takeUnless { done }, Modifier, Modifier.align(Alignment.BottomStart))
+                IconButton(onClick = onWatched, modifier = Modifier.align(Alignment.TopEnd).size(48.dp)) {
+                    Icon(
+                        painterResource(if (done) R.drawable.ic_check_circle else R.drawable.ic_check_circle_outline),
+                        contentDescription = if (done) "$title: izlendi işaretini kaldır" else "$title: izlendi olarak işaretle",
+                        tint = if (done) Dtv.Watched else Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(30.dp).clip(CircleShape).background(Color(0xCC0B0F12)).padding(2.dp),
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(subtitle, color = Dtv.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+/** "İzlendi olarak işaretlendi · Geri al" after a mark given or taken off by hand. */
+@Composable
+private fun WatchUndoHost(vm: MainViewModel, modifier: Modifier) {
+    val host = remember { SnackbarHostState() }
+    // Given here a moment ago (or in the player just before coming back), not long ago elsewhere.
+    val undo = vm.watchUndo?.takeIf { System.currentTimeMillis() - it.at < UNDO_FRESH_MS }
+    if (undo != null) {
+        LaunchedEffect(undo) {
+            val result = host.showSnackbar(undoText(undo), actionLabel = "Geri al", duration = SnackbarDuration.Long)
+            if (result == SnackbarResult.ActionPerformed) vm.undoWatched(undo) else vm.forgetWatchUndo(undo)
+        }
+        DisposableEffect(undo) { onDispose { vm.forgetWatchUndo(undo) } }
+    }
+    SnackbarHost(host, modifier.padding(16.dp)) { data ->
+        Snackbar(data, containerColor = Dtv.PanelHigh, contentColor = Color.White, actionColor = Dtv.Accent)
+    }
+}
+
+private const val UNDO_FRESH_MS = 30_000L
+
+private fun undoText(undo: MainViewModel.WatchUndo): String = when {
+    undo.marked && undo.count == 1 -> "İzlendi olarak işaretlendi"
+    undo.marked -> "${undo.count} bölüm izlendi olarak işaretlendi"
+    undo.count == 1 -> "İzlendi işareti kaldırıldı"
+    else -> "${undo.count} bölümün işareti kaldırıldı"
 }
 
 /** "İzlendi olarak işaretle" or "İzlendi işaretini kaldır". */
@@ -286,7 +381,6 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                         color = Dtv.Muted,
                         fontSize = 15.sp,
                     )
-                    Text("Özet ve oyuncular 3. aşamada TMDB'den gelecek.", color = Dtv.Muted, fontSize = 14.sp)
                 }
             }
             Text(
@@ -347,6 +441,7 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                 items = seasons.keys.map { ChipItem(it.toString(), if (it == 0) "Özel" else "$it. Sezon") },
                 selected = season.toString(),
                 onSelect = { key -> key?.toIntOrNull()?.let { picked = it } },
+                words = ChipWords.SEASONS,
             )
             val inSeason = seasons[season].orEmpty()
             val watchedCount = inSeason.count { progress[it.id]?.finished == true }
@@ -361,9 +456,10 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (allWatched) "Sezonun işaretlerini kaldır" else "Sezonu izlendi işaretle", color = Dtv.TextSoft)
+                    Text(if (allWatched) "Sezonun işaretlerini kaldır" else "Sezonu izlendi olarak işaretle", color = Dtv.TextSoft)
                 }
             }
+            Text("Sona gelince kendiliğinden ✓ olur. Elle: ✓'ye dokun ya da bölüme basılı tut.", color = Dtv.Muted, fontSize = 14.sp)
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(bottom = LocalBottomInset.current),
@@ -378,11 +474,11 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(68.dp)
+                                .heightIn(min = 68.dp) // grows with a larger font size instead of cutting the title
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(Dtv.Panel)
                                 .combinedClickable(onClickLabel = "Oynat", onLongClickLabel = "İzlendi seçenekleri", onLongClick = { menu = true }) { vm.playEpisode(series, ep) }
-                                .padding(start = 14.dp, end = 4.dp),
+                                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                         ) {
                             Box(
                                 Modifier.size(width = 92.dp, height = 52.dp).clip(RoundedCornerShape(8.dp))
@@ -435,7 +531,7 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                             val upTo = series.episodes.indexOfFirst { it.id == ep.id }
                             if (upTo > 0) {
                                 DropdownMenuItem(
-                                    text = { Text("Buraya kadar hepsini izlendi işaretle", color = Color.White, fontSize = 16.sp) },
+                                    text = { Text("Buraya kadar hepsini izlendi olarak işaretle", color = Color.White, fontSize = 16.sp) },
                                     leadingIcon = { Icon(painterResource(R.drawable.ic_check_circle), contentDescription = null, tint = Dtv.Watched) },
                                     onClick = {
                                         menu = false
@@ -449,6 +545,7 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                 }
             }
         }
+        WatchUndoHost(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = LocalBottomInset.current))
     }
 }
 

@@ -401,7 +401,10 @@ private fun GuideRow(
     val density = LocalDensity.current
     // How far back this channel's archive reaches, if it has one.
     val archiveDays = channel.sources.maxOfOrNull { it.catchup?.days ?: 0 } ?: 0
-    Row(Modifier.fillMaxWidth().height(ROW_HEIGHT)) {
+    // 64 dp at the usual font size; taller with a larger one, so a title and its hours are not cut
+    // (every row the same height, so the grid stays even).
+    val rowHeight = with(density) { maxOf(ROW_HEIGHT, 22.dp + 36.sp.toDp()) }
+    Row(Modifier.fillMaxWidth().height(rowHeight)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier

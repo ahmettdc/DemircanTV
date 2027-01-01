@@ -60,8 +60,8 @@ import com.demircantv.app.data.Updater
 import com.demircantv.app.ui.HomeTab
 import com.demircantv.app.ui.MainViewModel
 import com.demircantv.app.ui.theme.Dtv
-import java.text.NumberFormat
-import java.util.Locale
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 
 /** Where a fresh start begins: Canlı TV, Filmler or Diziler. */
 @Composable
@@ -74,9 +74,7 @@ fun StartScreen(vm: MainViewModel) {
     val recentIds by vm.recentChannels.collectAsStateWithLifecycle()
     val recent = remember(library, recentIds) { library?.let { vm.recentChannelsOf(it, recentIds).take(RECENT_SHOWN) }.orEmpty() }
     val rows = continueItems.isNotEmpty() || recent.isNotEmpty()
-    var dismissing by remember { mutableStateOf<ContinueItem?>(null) }
-    val number = NumberFormat.getIntegerInstance(Locale.forLanguageTag("tr"))
-    fun count(n: Int?, word: String) = n?.let { "${number.format(it)} $word" } ?: ""
+    fun count(n: Int?, word: String) = n?.let { "${trNumber(it)} $word" } ?: ""
 
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
         val wide = maxWidth > maxHeight && maxWidth >= 720.dp
@@ -126,14 +124,7 @@ fun StartScreen(vm: MainViewModel) {
                     cards.forEach { it(Modifier.fillMaxWidth().heightIn(min = 120.dp)) }
                 }
             }
-            if (continueItems.isNotEmpty()) {
-                RowTitle("İzlemeye devam et")
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(continueItems, key = { it.key }) { item ->
-                        ContinueCard(item, onOpen = { vm.openContinue(item) }, onLongPress = { dismissing = item })
-                    }
-                }
-            }
+            if (continueItems.isNotEmpty()) ContinueRow(vm, continueItems)
             if (recent.isNotEmpty()) {
                 RowTitle("Son izlenen kanallar")
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -162,6 +153,25 @@ fun StartScreen(vm: MainViewModel) {
             Spacer(Modifier.height(LocalBottomInset.current))
         }
     }
+}
+
+private const val RECENT_SHOWN = 12
+
+/**
+ * "İzlemeye devam et": a card per film or episode. A card leaves the row by a long press or by its
+ * ✕, after a question. Also at the top of Filmler and Diziler, for when the app opens straight on Canlı TV.
+ */
+@Composable
+internal fun ContinueRow(vm: MainViewModel, items: List<ContinueItem>, modifier: Modifier = Modifier, gap: Dp = 20.dp, titleSize: TextUnit = 22.sp) {
+    var dismissing by remember { mutableStateOf<ContinueItem?>(null) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(gap)) {
+        RowTitle("İzlemeye devam et", titleSize)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(items, key = { it.key }) { item ->
+                ContinueCard(item, onOpen = { vm.openContinue(item) }, onRemove = { dismissing = item })
+            }
+        }
+    }
     dismissing?.let { item ->
         AlertDialog(
             onDismissRequest = { dismissing = null },
@@ -176,49 +186,53 @@ fun StartScreen(vm: MainViewModel) {
     }
 }
 
-private const val RECENT_SHOWN = 12
-
 @Composable
-private fun RowTitle(text: String) {
-    Text(text, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 8.dp))
+private fun RowTitle(text: String, size: TextUnit = 22.sp) {
+    Text(text, color = Color.White, fontSize = size, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 8.dp))
 }
 
-/** A film or episode to go on with: its poster, what is left, and a bar for how far it got. */
+/** A film or episode to go on with: its poster, what is left, a bar for how far it got, and ✕. */
 @Composable
-private fun ContinueCard(item: ContinueItem, onOpen: () -> Unit, onLongPress: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .width(330.dp)
-            .height(132.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Dtv.Panel)
-            .combinedClickable(role = Role.Button, onClickLabel = "Devam et", onLongClickLabel = "Satırdan kaldır", onLongClick = onLongPress, onClick = onOpen),
-    ) {
-        Box(
-            Modifier.width(88.dp).fillMaxHeight().background(Brush.verticalGradient(listOf(colorFor(item.title), Color(0xFF0B0F12)))),
-            contentAlignment = Alignment.BottomStart,
+private fun ContinueCard(item: ContinueItem, onOpen: () -> Unit, onRemove: () -> Unit) {
+    Box(Modifier.width(330.dp).height(132.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Dtv.Panel)
+                .combinedClickable(role = Role.Button, onClickLabel = "Devam et", onLongClickLabel = "Satırdan kaldır", onLongClick = onRemove, onClick = onOpen),
         ) {
-            Text(
-                initials(item.title),
-                color = Color.White,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 22.sp,
-                modifier = Modifier.padding(10.dp).clearAndSetSemantics { },
-            )
-            item.poster?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-        }
-        Column(Modifier.weight(1f).fillMaxHeight().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(item.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(item.subtitle, color = Dtv.TextSoft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.weight(1f))
-            item.fraction?.let { f ->
-                Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x33FFFFFF))) {
-                    Box(Modifier.fillMaxHeight().fillMaxWidth(f).background(Dtv.Accent))
-                }
-            } ?: Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(painterResource(R.drawable.ic_play), contentDescription = null, tint = Dtv.Accent, modifier = Modifier.size(18.dp))
-                Text("Başlat", color = Dtv.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Box(
+                Modifier.width(88.dp).fillMaxHeight().background(Brush.verticalGradient(listOf(colorFor(item.title), Color(0xFF0B0F12)))),
+                contentAlignment = Alignment.BottomStart,
+            ) {
+                Text(
+                    initials(item.title),
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 22.sp,
+                    modifier = Modifier.padding(10.dp).clearAndSetSemantics { },
+                )
+                item.poster?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
             }
+            Column(Modifier.weight(1f).fillMaxHeight().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Room on the right for the ✕.
+                Text(item.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 30.dp))
+                Text(item.subtitle, color = Dtv.TextSoft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.weight(1f))
+                item.fraction?.let { f ->
+                    Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x33FFFFFF))) {
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(f).background(Dtv.Accent))
+                    }
+                } ?: Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(painterResource(R.drawable.ic_play), contentDescription = null, tint = Dtv.Accent, modifier = Modifier.size(18.dp))
+                    Text("Başlat", color = Dtv.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        // The same as a long press, for whoever does not know it (and for the TV remote).
+        IconButton(onClick = onRemove, modifier = Modifier.align(Alignment.TopEnd).size(48.dp)) {
+            Icon(painterResource(R.drawable.ic_close), contentDescription = "“${item.title}” satırdan kaldır", tint = Dtv.Muted, modifier = Modifier.size(18.dp))
         }
     }
 }

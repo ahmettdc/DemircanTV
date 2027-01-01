@@ -9,13 +9,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,12 +68,15 @@ fun SourcePicker(vm: MainViewModel) {
     val rows = if (playing) ui.sources else remember(channel, order) { vm.describeSources(channel) }
     val byKey = channel.sources.associateBy { SourceKey.of(it.url) }
     Dialog(onDismissRequest = vm::closeSourcePicker, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // Scrolls when it does not fit (landscape, a large font): "Kapat" stays in reach.
         Column(
             Modifier
                 .widthIn(max = 760.dp)
+                .imePadding()
                 .padding(16.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(Dtv.Panel)
+                .verticalScroll(rememberScrollState())
                 .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

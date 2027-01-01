@@ -109,7 +109,7 @@ fun SleepDialog(vm: MainViewModel) {
         },
         confirmButton = {
             if (left != null) {
-                TextButton(onClick = { choose(null) }) { Text("Kapat", color = Dtv.AccentText) }
+                TextButton(onClick = { choose(null) }) { Text("Zamanlayıcıyı kapat", color = Dtv.AccentText) }
             }
         },
         dismissButton = {

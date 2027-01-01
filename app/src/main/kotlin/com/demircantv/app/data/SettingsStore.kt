@@ -40,9 +40,9 @@ data class WatchProgress(
     val season: Int = 0,
     val number: Int = 0,
 ) {
-    /** Watched to the end, credits included. */
+    /** Watched to the end, credits included: at most 7% or a minute left (a 2-hour film: 8 minutes). */
     val finished: Boolean
-        get() = durationMs > 0 && durationMs - positionMs <= maxOf(durationMs / 20, 60_000L)
+        get() = durationMs > 0 && durationMs - positionMs <= maxOf(durationMs * 7 / 100, 60_000L)
 
     /** Where to start next time, or 0: from the start when barely begun or already finished. */
     val resumeAtMs: Long
@@ -417,11 +417,14 @@ class SettingsStore(private val context: Context) {
      * Marks films or episodes watched to the end, or ([watched] false) takes their marks and places
      * off. [items]: id → the episode's series id, season and number (null for a film), in watching
      * order: the last one counts as the last watched, so "İzlemeye devam et" offers the one after it.
+     * Answers how they were before (null: nothing saved), for [restoreProgress] to put back.
      */
-    suspend fun setWatched(items: List<Pair<String, Triple<String, Int, Int>?>>, watched: Boolean) {
-        if (items.isEmpty()) return
+    suspend fun setWatched(items: List<Pair<String, Triple<String, Int, Int>?>>, watched: Boolean): Map<String, WatchProgress?> {
+        if (items.isEmpty()) return emptyMap()
+        var before: Map<String, WatchProgress?> = emptyMap()
         edit { p ->
             val old = p[Keys.watchProgress].orEmpty().mapNotNull(::parseProgress).toMap()
+            before = items.associate { (id, _) -> id to old[id] }
             val ids = items.mapTo(HashSet()) { it.first }
             val kept = old.filterKeys { it !in ids }.toList()
             val now = System.currentTimeMillis()
@@ -433,6 +436,25 @@ class SettingsStore(private val context: Context) {
             p[Keys.watchProgress] = (kept + marked).sortedByDescending { it.second.savedAt }.take(MAX_PROGRESS)
                 .map { (key, w) -> progressLine(key, w) }.toSet()
         }
+        return before
+    }
+
+    /**
+     * Puts films and episodes back exactly as [entries] has them (their place and when it was saved;
+     * null: nothing saved), e.g. [setWatched]'s answer for "Geri al". Answers how they were before this.
+     */
+    suspend fun restoreProgress(entries: Map<String, WatchProgress?>): Map<String, WatchProgress?> {
+        if (entries.isEmpty()) return emptyMap()
+        var before: Map<String, WatchProgress?> = emptyMap()
+        edit { p ->
+            val old = p[Keys.watchProgress].orEmpty().mapNotNull(::parseProgress).toMap()
+            before = entries.keys.associateWith { old[it] }
+            val kept = old.filterKeys { it !in entries }.toList()
+            val back = entries.mapNotNull { (id, w) -> w?.let { id to it } }
+            p[Keys.watchProgress] = (kept + back).sortedByDescending { it.second.savedAt }.take(MAX_PROGRESS)
+                .map { (key, w) -> progressLine(key, w) }.toSet()
+        }
+        return before
     }
 
     private fun progressLine(id: String, w: WatchProgress): String {

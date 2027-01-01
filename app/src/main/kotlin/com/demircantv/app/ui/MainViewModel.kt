@@ -1024,12 +1024,62 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     /** A film marked watched, or its mark taken off, by hand. */
     fun setWatched(movie: Movie, watched: Boolean) {
-        viewModelScope.launch { settings.setWatched(listOf(movie.id to null), watched) }
+        markWatched(listOf(movie.id to null), watched)
     }
 
     /** Episodes (in watching order) marked watched, or their marks taken off, by hand. */
     fun setWatched(series: Series, episodes: List<Episode>, watched: Boolean) {
-        viewModelScope.launch { settings.setWatched(episodes.map { it.id to Triple(series.id, it.season, it.number) }, watched) }
+        markWatched(episodes.map { it.id to Triple(series.id, it.season, it.number) }, watched)
+    }
+
+    /** A mark given or taken off by hand, with how things were before it: "Geri al" puts them back. */
+    class WatchUndo(val marked: Boolean, val count: Int, val before: Map<String, WatchProgress?>, val after: Map<String, WatchProgress?>) {
+        val at: Long = System.currentTimeMillis()
+    }
+
+    /** The last mark given or taken off by hand, while its "Geri al" is offered. */
+    var watchUndo by mutableStateOf<WatchUndo?>(null)
+        private set
+    /** Where films and episodes marked watched in this session had got to: taking the mark off goes back there. */
+    private val beforeMarked = HashMap<String, WatchProgress>()
+
+    private fun markWatched(items: List<Pair<String, Triple<String, Int, Int>?>>, watched: Boolean) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val before: Map<String, WatchProgress?>
+            val after: Map<String, WatchProgress?>
+            if (watched) {
+                before = settings.setWatched(items, true)
+                after = emptyMap()
+                before.forEach { (id, w) ->
+                    if (w == null) beforeMarked.remove(id) else if (!w.finished) beforeMarked[id] = w
+                }
+            } else {
+                // Marked by mistake a moment ago: back to where it was, not to nothing.
+                val back = items.mapNotNull { (id, _) -> beforeMarked.remove(id)?.let { id to it } }.toMap()
+                before = settings.restoreProgress(back) + settings.setWatched(items.filter { it.first !in back }, false)
+                after = back
+            }
+            watchUndo = WatchUndo(watched, items.size, before, after)
+        }
+    }
+
+    /** "Geri al": the films and episodes of [undo] go back exactly as they were. */
+    fun undoWatched(undo: WatchUndo) {
+        if (watchUndo === undo) watchUndo = null
+        viewModelScope.launch {
+            settings.restoreProgress(undo.before)
+            if (undo.marked) {
+                undo.before.forEach { (id, w) -> if (w?.finished != true) beforeMarked.remove(id) }
+            } else {
+                undo.after.forEach { (id, w) -> if (w != null) beforeMarked[id] = w }
+            }
+        }
+    }
+
+    /** The "Geri al" offer for [undo] went away (timed out, or its screen closed). */
+    fun forgetWatchUndo(undo: WatchUndo) {
+        if (watchUndo === undo) watchUndo = null
     }
 
     fun playEpisode(series: Series, episode: Episode) {

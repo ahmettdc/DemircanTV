@@ -93,6 +93,7 @@ private fun OnboardingForm(vm: MainViewModel) {
     var user by rememberSaveable { mutableStateOf(saved?.user ?: "") }
     var pass by rememberSaveable { mutableStateOf(saved?.pass ?: "") }
     var showPass by rememberSaveable { mutableStateOf(false) }
+    val tv by vm.tvUi.collectAsStateWithLifecycle()
     // A whole M3U or stream address pasted into the server field fills in the login too.
     val takeServer: (String) -> Unit = { text ->
         server = text
@@ -170,6 +171,14 @@ private fun OnboardingForm(vm: MainViewModel) {
                     }
                     if (urlOk) Text("✓ Adres geçerli görünüyor", color = Color(0xFF9FD3B0), fontSize = 15.sp)
                 } else if (mode == 2) {
+                    // On the TV the login is typed on a phone instead of with the remote.
+                    if (tv) {
+                        PhoneLoginCard { login ->
+                            takeServer(login.server)
+                            if (login.user.isNotBlank()) user = login.user
+                            if (login.pass.isNotEmpty()) pass = login.pass
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             value = server,

@@ -51,6 +51,7 @@ Her madde bir sürüm.
    - TV algılama `isTelevision()` (`ui/RemoteKeys.kt`). "TV arayüzünü zorla" yalnız tablette, Tuş testi sayfasında görünür (`force_tv_ui`). Şimdilik tek etkisi: tam ekranda hareket tanıtımı çıkmaz. Resim içinde resim yalnız gerçek TV'de kapalı.
    - Tuşlar `MainActivity.dispatchKeyEvent` → `RemoteKeyDispatch` ile dinleyen ekrana gider (odak gerekmez). Alınan basışın bırakılışı da alınır, böylece Geri iki iş yapmaz.
    - Oynatıcı (`RemoteKeys.player`): OK kontrolleri açar, açıkken oynat/duraklat. Canlıda CH ± ve ▲▼ kanal (▲ = CH+). Filmde ◀▶ ±10 sn (8 tekrardan sonra ±30 sn), FF/REW ±60 sn. PLAY/PAUSE/PLAY_PAUSE her yerde; STOP filmde kaldığı yeri saklayıp çıkar, canlıda duraklatır. Geri önce kontrolleri kapatır. Kanal çekmecesi, tanıtım ve hata kartı açıkken yön tuşları, OK ve Geri onlara kalır; kilitte hiçbir tuş çalışmaz.
+   - **Telefonla Xtream girişi (QR):** TV'de (ya da zorlanmış TV arayüzünde) Xtream formunun başında QR çıkar. Telefon, TV'nin ev ağında açtığı tek kullanımlık sayfaya gider (`core/phone/PhoneForm.kt`; adreste rastgele 128 bit anahtar, başka yol 404, form kapanınca durur). Gelen bilgiler yalnız forma yazılır, "Kaydet ve yükle"ye TV'den basılır. Trafik ev ağında şifresiz http'dir; 3. adımdaki eşleştirme şifreli olacak.
 1. **TV iskeleti**
    - `androidx.tv:tv-material` (güncel sürümüne bakılacak): odakta büyüyen Surface/Card/Button ve NavigationDrawer.
    - Listeler düz Compose LazyColumn/LazyRow ile, `focusRestorer()` ve `focusGroup()` kullanılarak.

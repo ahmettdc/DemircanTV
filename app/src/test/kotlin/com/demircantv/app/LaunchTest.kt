@@ -47,6 +47,7 @@ import android.os.Looper
 import android.view.KeyEvent
 import com.demircantv.app.ui.tablet.NO_FILE_PICKER
 import com.demircantv.app.ui.tablet.openOutside
+import com.demircantv.app.ui.tablet.phoneFormAddress
 import com.demircantv.core.library.PinCode
 import org.robolectric.shadows.ShadowToast
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -1115,6 +1116,42 @@ class LaunchTest {
         press(KeyEvent.KEYCODE_BACK)
         compose.waitUntil(5_000) { !vm.keyTestOpen }
         waitFor("Tuş testini aç")
+    }
+
+    /** On the TV the Xtream form shows a QR; what the phone sends fills the fields. */
+    @Test
+    fun onTheTvAPhoneFillsTheXtreamLogin() {
+        waitFor("Liste ekle")
+        try {
+            phoneFormAddress = { java.net.InetAddress.getLoopbackAddress() } // a test machine may have no home network
+            compose.runOnUiThread { vm.setForceTvUi(true) }
+            compose.waitUntil(5_000) { vm.tvUi.value }
+            compose.onNodeWithText("Xtream").performClick()
+            waitFor("Telefonla gir")
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Hazırlanıyor…").fetchSemanticsNodes().isEmpty() }
+            shot("25-xtream-telefon")
+            val url = compose.onAllNodesWithText("http://", substring = true).fetchSemanticsNodes()
+                .firstNotNullOfOrNull { n -> n.config.getOrElseNullable(SemanticsProperties.Text) { null }?.joinToString("")?.takeIf { it.startsWith("http://") } }
+            assertTrue("address shown", url != null)
+            run {
+                compose.onNodeWithContentDescription("Telefonla giriş QR kodu").assertExists()
+                val body = "server=" + java.net.URLEncoder.encode("http://panel.example.invalid:8080/get.php?username=u1&password=p1", "UTF-8") + "&user=&pass="
+                val code = (java.net.URI(url!!).toURL().openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection).run {
+                    requestMethod = "POST"
+                    doOutput = true
+                    outputStream.use { it.write(body.toByteArray()) }
+                    responseCode
+                }
+                assertEquals(200, code)
+                compose.waitUntil(5_000) { idleMain(); compose.onAllNodesWithText("✓ Telefondan geldi", substring = true).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("✓ Sunucu: http://panel.example.invalid:8080").assertExists()
+                compose.onNodeWithText("Kaydet ve yükle").assertIsEnabled()
+            }
+        } finally {
+            phoneFormAddress = { com.demircantv.core.phone.PhoneForm.lanAddress() }
+            compose.runOnUiThread { vm.setForceTvUi(false) }
+            compose.waitUntil(5_000) { !vm.tvUi.value }
+        }
     }
 
     private fun press(code: Int) {

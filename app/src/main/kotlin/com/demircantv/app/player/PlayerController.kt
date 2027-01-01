@@ -1338,11 +1338,11 @@ class PlayerController(
         private fun labelOf(sources: List<Source>, i: Int): String = sources[i].label.ifEmpty { "Kaynak ${i + 1}" }
 
         /**
-         * A film that stopped at [lastMs] of [durationMs] got to its end: the last 5 % or minute, the
+         * A film that stopped at [lastMs] of [durationMs] got to its end: the last 7 % or minute, the
          * credits (the same rule as "watched" in SettingsStore's WatchProgress).
          */
         internal fun reachedEnd(lastMs: Long, durationMs: Long): Boolean =
-            durationMs > 0 && durationMs - lastMs <= maxOf(durationMs / 20, 60_000L)
+            durationMs > 0 && durationMs - lastMs <= maxOf(durationMs * 7 / 100, 60_000L)
 
         /**
          * A stall of [waitedMs] is given up at [limitMs]; while bytes still arrive ([flowing]) it may

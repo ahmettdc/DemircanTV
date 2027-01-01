@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -211,7 +212,9 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
 
     BoxWithConstraints(modifier.fillMaxHeight()) {
         // Side by side only in landscape: upright, the list would be a narrow strip beside an empty right half.
-        val wide = maxWidth >= 900.dp && maxWidth > maxHeight
+        // 840 dp: on the TV (960 × 540 dp) 880 dp are left beside the rail.
+        val wide = maxWidth >= 840.dp && maxWidth > maxHeight
+        val previewMax = maxHeight * 0.4f
         val list: @Composable (Modifier) -> Unit = { m ->
             Column(m.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Spacer(Modifier.height(4.dp))
@@ -263,7 +266,7 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                PlayerPane(vm, favorites, compact = true, Modifier.fillMaxWidth().padding(16.dp))
+                PlayerPane(vm, favorites, compact = true, Modifier.fillMaxWidth().padding(16.dp), previewMaxHeight = previewMax)
                 list(Modifier.weight(1f).fillMaxWidth())
             }
         }
@@ -328,7 +331,15 @@ internal fun ChannelRow(
 }
 
 @Composable
-private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boolean, modifier: Modifier, lib: Library? = null) {
+private fun PlayerPane(
+    vm: MainViewModel,
+    favorites: Set<String>,
+    compact: Boolean,
+    modifier: Modifier,
+    lib: Library? = null,
+    /** Stacked: the picture's height at most, so a short landscape screen keeps room for the list. */
+    previewMaxHeight: Dp = Dp.Unspecified,
+) {
     val ui by vm.player.ui.collectAsStateWithLifecycle()
     val importState by vm.importState.collectAsStateWithLifecycle()
     val channelId = vm.currentChannelId
@@ -336,9 +347,15 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boole
         val playing = ui.active && ui.isLive
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                // Upright, an empty 16:9 box would push the list half a screen down.
-                .then(if (compact && !playing) Modifier.height(120.dp) else Modifier.aspectRatio(16f / 9f))
+                // Upright, an empty 16:9 box would push the list half a screen down. Stacked, the picture
+                // stays 16:9 but no taller than previewMaxHeight (narrower instead).
+                .then(
+                    when {
+                        compact && !playing -> Modifier.fillMaxWidth().height(120.dp)
+                        compact -> Modifier.heightIn(max = previewMaxHeight).aspectRatio(16f / 9f)
+                        else -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                    },
+                )
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color.Black),
             contentAlignment = Alignment.Center,

@@ -1,5 +1,8 @@
 package com.demircantv.app.data
 
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.Signature
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
@@ -15,7 +18,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.File
 import java.security.MessageDigest
 
 @RunWith(AndroidJUnit4::class)
@@ -47,6 +52,12 @@ class UpdaterTest {
         supported = true,
         verifier = verifier,
     )
+
+    private companion object {
+        val OWN_KEY = Signature(ByteArray(300) { 1 })
+        val OTHER_KEY = Signature(ByteArray(300) { 2 })
+        const val WRONG_KEY = "imza bu uygulamanınkiyle aynı değil"
+    }
 
     private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
@@ -89,6 +100,50 @@ class UpdaterTest {
         updater.checkAndDownload()!!.join()
         val failed = updater.state.value as Updater.State.Failed
         assertTrue(failed.message, failed.message.contains("imza"))
+    }
+
+    /**
+     * Android 11 (the TV) gives an APK file's certificates only to the older GET_SIGNATURES: the check
+     * reads both sides that way and still wants the app's own key, exactly.
+     */
+    @Test
+    @Config(sdk = [30])
+    fun onAndroid11TheApkKeyIsReadTheOlderWay() {
+        val (context, file) = signedBy(OWN_KEY, installed = OWN_KEY)
+        val verifier = SystemApkVerifier(context)
+        assertEquals(null, verifier.verify(file, 25, 20))
+
+        signedBy(OTHER_KEY, installed = OWN_KEY)
+        assertEquals(WRONG_KEY, verifier.verify(file, 25, 20))
+        signedBy(null, installed = OWN_KEY)
+        assertEquals(WRONG_KEY, verifier.verify(file, 25, 20))
+        signedBy(OWN_KEY, installed = null)
+        assertEquals(WRONG_KEY, verifier.verify(file, 25, 20))
+    }
+
+    /** From Android 13 the newer flag reads an APK file: no certificates there is a refusal, with no second try. */
+    @Test
+    fun withoutCertificatesTheApkIsRefused() {
+        val (context, file) = signedBy(OWN_KEY, installed = OWN_KEY)
+        assertEquals(WRONG_KEY, SystemApkVerifier(context).verify(file, 25, 20))
+    }
+
+    /** An APK file whose signingInfo stays empty (as Android 11 leaves it) and whose older [PackageInfo.signatures] hold [key]. */
+    @Suppress("DEPRECATION")
+    private fun signedBy(key: Signature?, installed: Signature?): Pair<Context, File> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pm = shadowOf(context.packageManager)
+        pm.getInternalMutablePackageInfo(context.packageName).signatures = installed?.let { arrayOf(it) }
+        val file = File(context.cacheDir, "update.apk").apply { writeBytes(apk) }
+        pm.setPackageArchiveInfo(
+            file.path,
+            PackageInfo().apply {
+                packageName = context.packageName
+                longVersionCode = 25
+                signatures = key?.let { arrayOf(it) }
+            },
+        )
+        return context to file
     }
 
     @Test

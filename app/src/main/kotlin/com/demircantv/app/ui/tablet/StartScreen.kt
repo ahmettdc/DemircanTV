@@ -81,7 +81,10 @@ fun StartScreen(vm: MainViewModel) {
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
         val wide = maxWidth > maxHeight && maxWidth >= 720.dp
         // With room and nothing to go on with, the cards sit in the middle of the screen; otherwise the page scrolls.
-        val roomy = wide && maxHeight >= 560.dp && !rows
+        // 520 dp: the TV is 540 dp high (960 × 540 dp at 1080p).
+        val roomy = wide && maxHeight >= 520.dp && !rows
+        // Centred on a screen under 640 dp high (the TV), tall cards would push the rest off it.
+        val tall = if (maxHeight >= 640.dp) 300.dp else 220.dp
         Column(
             Modifier.fillMaxSize().then(if (roomy) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(horizontal = 32.dp, vertical = 24.dp),
@@ -116,7 +119,7 @@ fun StartScreen(vm: MainViewModel) {
             )
             if (wide) {
                 Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    cards.forEach { it(Modifier.weight(1f).heightIn(min = if (roomy) 300.dp else 190.dp)) }
+                    cards.forEach { it(Modifier.weight(1f).heightIn(min = if (roomy) tall else 190.dp)) }
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.widthIn(max = 640.dp)) {

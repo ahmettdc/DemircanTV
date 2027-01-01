@@ -453,7 +453,12 @@ private fun AboutSection(vm: MainViewModel) {
             vm.updater.lastInstallError?.let { Text(it, color = Dtv.AccentText, fontSize = 14.sp) }
             if (!canInstall) {
                 Text(
-                    "Kurmak için DemircanTV'ye bir kez \"bilinmeyen uygulamaları yükleme\" izni ver; sonraki güncellemeler sorusuz kurulur.",
+                    // Only Android 12 and later let an app update itself without a question (see Updater.install).
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        "Kurmak için DemircanTV'ye bir kez \"bilinmeyen uygulamaları yükleme\" izni ver; sonraki güncellemeler sorusuz kurulur."
+                    } else {
+                        "Kurmak için DemircanTV'ye bir kez \"bilinmeyen uygulamaları yükleme\" izni ver. Bu Android sürümünde her güncelleme kurulmadan önce bir kez onay ister."
+                    },
                     color = Dtv.AccentText,
                     fontSize = 14.sp,
                 )
@@ -468,8 +473,12 @@ private fun AboutSection(vm: MainViewModel) {
                 ) { Text("İzin ver", fontWeight = FontWeight.ExtraBold) }
             } else {
                 Text(
-                    if (s.later) "Tamam. Uygulamadan çıktığında, bir şey oynamıyorsa kurulacak."
-                    else "Kurulurken DemircanTV kapanır; sonra yeniden aç. Oynayan yayın önce durur.",
+                    when {
+                        !s.later -> "Kurulurken DemircanTV kapanır; sonra yeniden aç. Oynayan yayın önce durur."
+                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S -> "Tamam. Uygulamadan çıktığında, bir şey oynamıyorsa kurulacak."
+                        // Android 11: the install starts in the background, its question waits for the app to come back.
+                        else -> "Tamam. Uygulamadan çıktığında, bir şey oynamıyorsa hazırlanır; geri döndüğünde Android kurmak için onay ister."
+                    },
                     color = Dtv.Muted,
                     fontSize = 14.sp,
                 )

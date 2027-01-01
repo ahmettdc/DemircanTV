@@ -8,6 +8,7 @@ import com.demircantv.app.ui.HomeTab
 import com.demircantv.app.ui.Screen
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
@@ -853,6 +854,35 @@ class LaunchTest {
         compose.runOnUiThread { vm.openSeries(vm.library.value!!.series.first()) }
         compose.waitForIdle()
         shot("29-dikey-dizi")
+    }
+
+    /**
+     * The TV: Android 11 at 1920 × 1080, density 2, so 960 × 540 dp. The start screen's cards sit side by
+     * side, and in Canlı TV the channel list stays beside the playing picture instead of going under it.
+     */
+    @Test
+    @Config(sdk = [30], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun onTheTvTheListStaysBesideThePicture() {
+        waitFor("Liste ekle")
+        loadSample()
+        val bottom = 540 * compose.activity.resources.displayMetrics.density
+        compose.runOnUiThread { vm.back() }
+        waitFor("Ne izleyelim?")
+        shot("00-tv-giris")
+        val cards = listOf("Canlı TV", "Filmler", "Diziler").map { compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot }
+        assertTrue("cards side by side on screen: $cards", cards.all { it.top == cards[0].top && it.bottom <= bottom })
+
+        compose.onNodeWithText("Canlı TV").performClick()
+        compose.waitUntil(5_000) { vm.screen == Screen.Home && vm.tab == HomeTab.LIVE }
+        waitFor("Show TV")
+        compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }) }
+        waitFor("CANLI")
+        shot("20-tv-canli")
+        channelRow("Habertürk").assertIsDisplayed()
+        val row = channelRow("Habertürk").fetchSemanticsNode().boundsInRoot
+        val picture = compose.onNodeWithText("CANLI").fetchSemanticsNode().boundsInRoot
+        assertTrue("list $row beside the picture $picture", row.right <= picture.left && row.bottom <= bottom)
+        compose.onNodeWithText("Tam ekran").assertIsDisplayed()
     }
 
     /** A channel row in a list (it has options on a long press). */

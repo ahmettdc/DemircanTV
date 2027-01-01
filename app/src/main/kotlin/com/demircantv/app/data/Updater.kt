@@ -265,12 +265,26 @@ class SystemApkVerifier(private val context: Context) : ApkVerifier {
         if (archive.longVersionCode <= currentCode) return "yüklü sürümden yeni değil"
         if (archive.longVersionCode != versionCode.toLong()) return "sürüm numarası tutmuyor"
         val own = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-        if (signers(archive) != signers(own) || signers(own).isEmpty()) return "imza bu uygulamanınkiyle aynı değil"
+        val (theirs, ours) = if (archive.signingInfo == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            // Before Android 13 (so on the TV's Android 11) an APK file's certificates are only read with the
+            // older flag. Both sides are read that way, so like is compared with like; still an exact match.
+            @Suppress("DEPRECATION")
+            val flag = PackageManager.GET_SIGNATURES
+            legacySigners(pm.getPackageArchiveInfo(file.path, flag)) to legacySigners(pm.getPackageInfo(context.packageName, flag))
+        } else {
+            signers(archive) to signers(own)
+        }
+        if (theirs != ours || ours.isEmpty()) return "imza bu uygulamanınkiyle aynı değil"
         return null
     }
 
-    private fun signers(info: PackageInfo): Set<String> =
-        info.signingInfo?.apkContentsSigners.orEmpty().map { sig ->
+    private fun signers(info: PackageInfo): Set<String> = digests(info.signingInfo?.apkContentsSigners)
+
+    @Suppress("DEPRECATION")
+    private fun legacySigners(info: PackageInfo?): Set<String> = digests(info?.signatures)
+
+    private fun digests(signatures: Array<android.content.pm.Signature>?): Set<String> =
+        signatures.orEmpty().map { sig ->
             MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
         }.toSet()
 }

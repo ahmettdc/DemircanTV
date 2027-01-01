@@ -621,8 +621,13 @@ class LaunchTest {
         assertTrue(vm.player.ui.value.manual)
         assertTrue(compose.onAllNodesWithText("Kaynaklar").fetchSemanticsNodes().isEmpty())
 
-        // Next time the channel starts, the HD copy goes first.
-        compose.runOnUiThread { vm.playChannel(channel) }
+        // Next time the channel starts, the HD copy goes first. (A tap on the channel playing does not start it again.)
+        compose.runOnUiThread {
+            vm.playChannel(channel)
+            assertTrue(vm.player.ui.value.manual)
+            vm.stopPlayback()
+            vm.playChannel(channel)
+        }
         assertEquals(listOf("TR: TRT 1 HD", "TR: TRT 1 FHD"), vm.player.ui.value.sources.map { it.name })
         assertEquals(false, vm.player.ui.value.manual)
 

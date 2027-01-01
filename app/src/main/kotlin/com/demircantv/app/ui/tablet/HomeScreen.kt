@@ -224,7 +224,8 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
                         playing = ch.id == vm.currentChannelId,
                         favorite = ch.id in favorites,
                         dense = look.dense,
-                        onPlay = { vm.playChannel(ch) },
+                        // The channel already on opens full screen instead of starting again.
+                        onPlay = { vm.playChannel(ch, fullscreen = vm.isPlaying(ch)) },
                         onFavorite = { vm.toggleFavorite(ch.id) },
                         onLongPress = { vm.openChannelOptions(ch.id) },
                         locked = parental.active && vm.isLocked(ch),
@@ -434,7 +435,7 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boole
                                 .heightIn(min = 56.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (on) Dtv.AccentSoft else Dtv.Panel)
-                                .clickable { vm.playChannel(ch) }
+                                .clickable { vm.playChannel(ch, fullscreen = vm.isPlaying(ch)) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         ) {
                             ChannelLogo(ch.name, ch.logo, size = 36.dp)

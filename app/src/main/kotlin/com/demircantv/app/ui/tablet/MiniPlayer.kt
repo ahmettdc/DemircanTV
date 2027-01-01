@@ -87,10 +87,11 @@ fun BoxScope.MiniPlayer(vm: MainViewModel, ui: PlayerController.Ui) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            // Loading counts as playing, as in the full-screen player: the button pauses then.
             IconButton(onClick = vm.player::togglePause, modifier = Modifier.size(48.dp)) {
                 Icon(
-                    painterResource(if (ui.playing) R.drawable.ic_pause else R.drawable.ic_play),
-                    contentDescription = if (ui.playing) "Duraklat" else "Oynat",
+                    painterResource(if (ui.showsPause) R.drawable.ic_pause else R.drawable.ic_play),
+                    contentDescription = if (ui.showsPause) "Duraklat" else "Oynat",
                     tint = Color.White,
                 )
             }

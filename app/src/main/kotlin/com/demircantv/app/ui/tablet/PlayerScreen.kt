@@ -119,10 +119,12 @@ fun PlayerScreen(vm: MainViewModel) {
     /** Bumped by every touch on the controls: they stay a while longer. */
     var poke by remember { mutableIntStateOf(0) }
     var feedback by remember { mutableStateOf<Feedback?>(null) }
+    /** The ⋮ menu is open: the controls (and the menu with them) stay. */
+    var menu by remember { mutableStateOf(false) }
 
     LaunchedEffect(seen) { if (seen == false) help = true }
-    LaunchedEffect(controls, poke, ui.playing, drawer, help, locked) {
-        if (controls && ui.playing && !drawer && !help && !locked) {
+    LaunchedEffect(controls, poke, ui.playing, drawer, help, locked, menu) {
+        if (controls && ui.playing && !drawer && !help && !locked && !menu) {
             delay(HIDE_CONTROLS_MS)
             controls = false
         }
@@ -153,11 +155,15 @@ fun PlayerScreen(vm: MainViewModel) {
             var seekFrom: Long? = null
             var seekTarget = 0L
 
+            /** Films that can seek, with a picture (not the error card): a jump would otherwise restart or wipe the place. */
+            fun canSeek(): Boolean = vm.player.ui.value.let { !it.isLive && it.seekable && it.error == null }
+
             override fun tap() {
                 if (drawer) drawer = false else controls = !controls
             }
 
             override fun doubleTap(left: Boolean) {
+                if (!canSeek()) return
                 vm.player.seekBy(if (left) -SKIP_MS else SKIP_MS)
                 feedback = Feedback(R.drawable.ic_replay, if (left) "−10 sn" else "+10 sn", mirrored = !left)
             }
@@ -194,8 +200,8 @@ fun PlayerScreen(vm: MainViewModel) {
                         fraction >= ZAP_FRACTION -> Feedback(R.drawable.ic_skip_previous, "Önceki kanal", holding = true)
                         else -> null
                     }
-                } else {
-                    val from = seekFrom ?: player.currentPosition.also { seekFrom = it }
+                } else if (canSeek()) {
+                    val from = seekFrom ?: vm.player.position().also { seekFrom = it }
                     seekTarget = (from + (fraction * SEEK_SPAN_MS).toLong()).coerceAtLeast(0L)
                     val delta = seekTarget - from
                     feedback = Feedback(null, "${if (delta < 0) "−" else "+"}${clock(abs(delta))} · ${clock(seekTarget)}", holding = true)
@@ -233,7 +239,7 @@ fun PlayerScreen(vm: MainViewModel) {
                 controls = true
             })
         } else {
-            Box(Modifier.fillMaxSize().playerGestures(doubleTaps = !ui.isLive, gestures))
+            Box(Modifier.fillMaxSize().playerGestures(doubleTaps = !ui.isLive && ui.seekable && ui.error == null, gestures))
         }
 
         // The spinner, when the controls (which have their own) are hidden.
@@ -261,6 +267,8 @@ fun PlayerScreen(vm: MainViewModel) {
                 },
                 onDrawer = { drawer = true },
                 onHelp = { help = true },
+                menuOpen = menu,
+                onMenu = { menu = it },
             )
         }
 
@@ -291,6 +299,8 @@ fun PlayerScreen(vm: MainViewModel) {
 }
 
 private const val HIDE_CONTROLS_MS = 4_000L
+/** Below this width the top bar keeps only Geri, the title, Kanallar and ⋮. */
+private val COMPACT_WIDTH = 600.dp
 private const val FEEDBACK_MS = 900L
 private const val SKIP_MS = 10_000L
 /** A swipe across the whole height changes brightness or volume by this much (1 = 100 %). */
@@ -353,8 +363,13 @@ private fun Controls(
     onLock: () -> Unit,
     onDrawer: () -> Unit,
     onHelp: () -> Unit,
+    menuOpen: Boolean,
+    onMenu: (Boolean) -> Unit,
 ) {
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // A narrow window (split screen, a phone): the buttons used less go into ⋮, so the bar fits.
+        val compact = maxWidth < COMPACT_WIDTH
+        val canSeek = !ui.isLive && ui.seekable
         Box(Modifier.fillMaxWidth().height(160.dp).align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent))))
         if (!ui.isLive) {
             Box(Modifier.fillMaxWidth().height(160.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xB3000000)))))
@@ -389,21 +404,26 @@ private fun Controls(
                 if (ui.isLive) LiveBadge()
                 SleepPill(vm)
             }
-            RoundIcon(R.drawable.ic_subtitles, "Ses ve altyazı") { vm.openTracks() }
-            RoundIcon(R.drawable.ic_aspect, if (vm.fillVideo) "Sığdır" else "Doldur") {
-                vm.fillVideo = !vm.fillVideo
-                onPoke()
+            // The channel watched before: pressed again, back here (TV remotes' "last channel").
+            val recent by vm.recentChannels.collectAsStateWithLifecycle()
+            val before = if (ui.isLive) remember(vm.currentChannelId, recent) { vm.previousChannel() } else null
+            if (!compact) {
+                RoundIcon(R.drawable.ic_subtitles, "Ses ve altyazı") { vm.openTracks() }
+                RoundIcon(R.drawable.ic_aspect, if (vm.fillVideo) "Sığdır" else "Doldur") {
+                    vm.fillVideo = !vm.fillVideo
+                    onPoke()
+                }
+                RoundIcon(R.drawable.ic_lock, "Ekranı kilitle", onLock)
             }
-            RoundIcon(R.drawable.ic_lock, "Ekranı kilitle", onLock)
             if (ui.isLive) {
-                // The channel watched before: pressed again, back here (TV remotes' "last channel").
-                val before = remember(vm.currentChannelId, vm.recentChannels.collectAsStateWithLifecycle().value) { vm.previousChannel() }
-                before?.let { RoundIcon(R.drawable.ic_history, "Önceki izlenen: ${it.name}") { vm.playPrevious(); onPoke() } }
+                if (!compact) before?.let { RoundIcon(R.drawable.ic_history, "Önceki izlenen: ${it.name}") { vm.playPrevious(); onPoke() } }
                 RoundIcon(R.drawable.ic_list, "Kanallar", onDrawer)
-                RoundIcon(R.drawable.ic_skip_previous, "Önceki kanal") { vm.zap(-1) }
-                RoundIcon(R.drawable.ic_skip_next, "Sonraki kanal") { vm.zap(1) }
+                if (!compact) {
+                    RoundIcon(R.drawable.ic_skip_previous, "Önceki kanal") { vm.zap(-1) }
+                    RoundIcon(R.drawable.ic_skip_next, "Sonraki kanal") { vm.zap(1) }
+                }
             }
-            MoreMenu(vm, onPoke, onHelp)
+            MoreMenu(vm, ui, compact, before?.name, menuOpen, onMenu, onPoke, onHelp, onLock)
         }
 
         if (ui.error == null) {
@@ -412,7 +432,7 @@ private fun Controls(
                 horizontalArrangement = Arrangement.spacedBy(36.dp),
                 modifier = Modifier.align(Alignment.Center),
             ) {
-                if (!ui.isLive) SkipButton(forward = false) { vm.player.seekBy(-SKIP_MS); onPoke() }
+                if (canSeek) SkipButton(forward = false) { vm.player.seekBy(-SKIP_MS); onPoke() }
                 Box(
                     modifier = Modifier.size(76.dp).clip(CircleShape).background(Color(0x80000000)).clickable {
                         vm.player.togglePause()
@@ -423,7 +443,8 @@ private fun Controls(
                     if (ui.buffering) {
                         CircularProgressIndicator(color = Dtv.Accent, modifier = Modifier.size(44.dp))
                     } else {
-                        val playing = ui.playing
+                        // Loading counts as playing: the button pauses then (see togglePause).
+                        val playing = ui.showsPause
                         Icon(
                             painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
                             contentDescription = if (playing) "Duraklat" else "Oynat",
@@ -432,9 +453,9 @@ private fun Controls(
                         )
                     }
                 }
-                if (!ui.isLive) SkipButton(forward = true) { vm.player.seekBy(SKIP_MS); onPoke() }
+                if (canSeek) SkipButton(forward = true) { vm.player.seekBy(SKIP_MS); onPoke() }
             }
-            if (!ui.isLive) TimeBar(vm, onPoke, Modifier.align(Alignment.BottomCenter))
+            if (!ui.isLive) TimeBar(vm, ui.seekable, onPoke, Modifier.align(Alignment.BottomCenter))
         }
     }
 }
@@ -448,23 +469,56 @@ private fun NowLine(vm: MainViewModel) {
     Text("${on.title} · ${span(on)}", color = Dtv.TextSoft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-/** Less used: the sleep timer, technical details, the gesture guide. */
+/**
+ * Less used: the sleep timer, technical details, the gesture guide; a film's "watched" mark. In a
+ * narrow window ([compact]) also the top bar's other buttons. [open] is kept by the screen, so the
+ * controls do not hide (and close it) while it is open.
+ */
 @Composable
-private fun MoreMenu(vm: MainViewModel, onPoke: () -> Unit, onHelp: () -> Unit) {
-    var open by remember { mutableStateOf(false) }
+private fun MoreMenu(
+    vm: MainViewModel,
+    ui: PlayerController.Ui,
+    compact: Boolean,
+    before: String?,
+    open: Boolean,
+    onOpen: (Boolean) -> Unit,
+    onPoke: () -> Unit,
+    onHelp: () -> Unit,
+    onLock: () -> Unit,
+) {
+    // Gone with the controls (locked, an error): not open again when they come back.
+    DisposableEffect(Unit) { onDispose { onOpen(false) } }
+    val progress by vm.watchProgress.collectAsStateWithLifecycle()
     Box {
-        RoundIcon(R.drawable.ic_more_vert, "Diğer seçenekler") { open = true; onPoke() }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Dtv.Panel) {
+        RoundIcon(R.drawable.ic_more_vert, "Diğer seçenekler") { onOpen(true); onPoke() }
+        DropdownMenu(expanded = open, onDismissRequest = { onOpen(false) }, containerColor = Dtv.Panel) {
             @Composable
             fun item(@DrawableRes icon: Int, text: String, action: () -> Unit) = DropdownMenuItem(
                 text = { Text(text, color = Color.White, fontSize = 16.sp) },
                 leadingIcon = { Icon(painterResource(icon), contentDescription = null, tint = Dtv.TextSoft) },
                 onClick = {
-                    open = false
+                    onOpen(false)
                     action()
                 },
                 modifier = Modifier.heightIn(min = 52.dp),
             )
+            if (compact) {
+                if (ui.isLive) {
+                    item(R.drawable.ic_skip_previous, "Önceki kanal") { vm.zap(-1) }
+                    item(R.drawable.ic_skip_next, "Sonraki kanal") { vm.zap(1) }
+                    before?.let { item(R.drawable.ic_history, "Önceki izlenen: $it") { vm.playPrevious() } }
+                }
+                item(R.drawable.ic_subtitles, "Ses ve altyazı") { vm.openTracks() }
+                item(R.drawable.ic_aspect, if (vm.fillVideo) "Sığdır" else "Doldur") { vm.fillVideo = !vm.fillVideo }
+                item(R.drawable.ic_lock, "Ekranı kilitle", onLock)
+            }
+            vm.playingVod?.let { id ->
+                val watched = progress[id]?.finished == true
+                item(
+                    if (watched) R.drawable.ic_check_circle else R.drawable.ic_check_circle_outline,
+                    if (watched) "İzlendi işaretini kaldır" else "İzlendi olarak işaretle",
+                ) { vm.setPlayingWatched(!watched) }
+            }
             item(R.drawable.ic_bedtime, "Uyku zamanlayıcısı") { vm.sleepDialogOpen = true }
             item(R.drawable.ic_info, if (vm.statsOn) "Teknik bilgiyi gizle" else "Teknik bilgi") { vm.statsOn = !vm.statsOn }
             item(R.drawable.ic_help, "Dokunma hareketleri", onHelp)
@@ -525,16 +579,16 @@ private fun SkipButton(forward: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** Films and episodes: where it is, and a bar to move it. */
+/** Films and episodes: where it is, and a bar to move it ([seekable]: a stream that cannot seek only shows the time). */
 @Composable
-private fun TimeBar(vm: MainViewModel, onPoke: () -> Unit, modifier: Modifier) {
+private fun TimeBar(vm: MainViewModel, seekable: Boolean, onPoke: () -> Unit, modifier: Modifier) {
     val player = vm.player.player
-    var position by remember { mutableLongStateOf(player.currentPosition) }
+    var position by remember { mutableLongStateOf(vm.player.position()) }
     var duration by remember { mutableLongStateOf(player.duration.coerceAtLeast(0L)) }
     var scrub by remember { mutableStateOf<Float?>(null) }
     LaunchedEffect(player) {
         while (true) {
-            position = player.currentPosition
+            position = vm.player.position()
             duration = player.duration.coerceAtLeast(0L)
             delay(500)
         }
@@ -549,7 +603,7 @@ private fun TimeBar(vm: MainViewModel, onPoke: () -> Unit, modifier: Modifier) {
         Slider(
             value = shown.toFloat().coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
             valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-            enabled = duration > 0,
+            enabled = duration > 0 && seekable,
             onValueChange = {
                 scrub = it
                 onPoke()
@@ -647,7 +701,12 @@ private fun ChannelDrawer(vm: MainViewModel, onClose: () -> Unit) {
                         playing = ch.id == vm.currentChannelId,
                         favorite = false,
                         dense = true,
-                        onPlay = { vm.playFromDrawer(ch, group, channels) },
+                        onPlay = {
+                            // The channel already on: the drawer closes (after an error it also tries again).
+                            val same = vm.isPlaying(ch)
+                            vm.playFromDrawer(ch, group, channels)
+                            if (same) onClose()
+                        },
                         onFavorite = null,
                         onLongPress = { vm.openChannelOptions(ch.id) },
                         locked = parental.active && vm.isLocked(ch),

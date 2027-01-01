@@ -371,6 +371,7 @@ private fun Controls(
                 Column(Modifier.weight(1f, fill = false)) {
                     Text(ui.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     SourceChip(vm, Dtv.TextSoft, 14)
+                    if (ui.isLive) NowLine(vm)
                     ui.status?.let { status ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Yükleniyor · $status", color = Dtv.Muted, fontSize = 13.sp, maxLines = 1)
@@ -436,6 +437,15 @@ private fun Controls(
             if (!ui.isLive) TimeBar(vm, onPoke, Modifier.align(Alignment.BottomCenter))
         }
     }
+}
+
+/** The programme on air, under the channel name. */
+@Composable
+private fun NowLine(vm: MainViewModel) {
+    val guide by vm.guide.collectAsStateWithLifecycle()
+    val at = rememberNow()
+    val on = vm.currentChannelId?.let { guide.now(it, at) } ?: return
+    Text("${on.title} · ${span(on)}", color = Dtv.TextSoft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Less used: the sleep timer, technical details, the gesture guide. */
@@ -605,6 +615,8 @@ private fun ChannelDrawer(vm: MainViewModel, onClose: () -> Unit) {
         if (group == MainViewModel.RECENT_GROUP) recent else lib.channels.filter { inLiveGroup(it, group, favorites) }
     }
     val numbers = remember(lib) { lib.channels.withIndex().associate { it.value.id to it.index + 1 } }
+    val guide by vm.guide.collectAsStateWithLifecycle()
+    val at = rememberNow()
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = channels.indexOfFirst { it.id == vm.currentChannelId }.coerceAtLeast(0))
     BoxWithConstraints {
         Column(
@@ -639,6 +651,8 @@ private fun ChannelDrawer(vm: MainViewModel, onClose: () -> Unit) {
                         onFavorite = null,
                         onLongPress = { vm.openChannelOptions(ch.id) },
                         locked = parental.active && vm.isLocked(ch),
+                        now = guide.now(ch.id, at),
+                        at = at,
                     )
                 }
                 if (channels.isEmpty()) {

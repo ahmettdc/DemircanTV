@@ -57,6 +57,8 @@ data class PlaylistConfig(
     val refreshOnStart: Boolean,
     /** Which of the saved lists (Settings › Listeler); the first list, from before there were several, is [MAIN_ID]. */
     val id: String = MAIN_ID,
+    /** A guide (XMLTV) address the user gave for this list, in place of the one the list names. */
+    val epgUrl: String? = null,
 ) {
     val isFile: Boolean get() = kind == SourceKind.FILE
     val xtream: XtreamAccount? get() = if (kind == SourceKind.XTREAM) XtreamAccount.fromApiUrl(source) else null
@@ -117,6 +119,13 @@ data class PlayerPrefs(
     val subtitleBackground: Int = 0,
 )
 
+/** Settings › Rehber. */
+data class EpgPrefs(
+    val enabled: Boolean = true,
+    /** Moves every programme time: for a guide whose clock is off. */
+    val shiftMinutes: Int = 0,
+)
+
 /** Settings › Görünüm. */
 data class LookPrefs(
     val channelNumbers: Boolean = true,
@@ -171,6 +180,8 @@ class SettingsStore(private val context: Context) {
         val channelNumbers = booleanPreferencesKey("channel_numbers")
         val dense = booleanPreferencesKey("dense_list")
         val startChooser = booleanPreferencesKey("start_chooser")
+        val epgEnabled = booleanPreferencesKey("epg_enabled")
+        val epgShift = intPreferencesKey("epg_shift")
         val autoUpdate = booleanPreferencesKey("auto_update")
         val updateCheckedAt = longPreferencesKey("update_checked_at")
         val gesturesSeen = booleanPreferencesKey("gestures_seen")
@@ -294,6 +305,17 @@ class SettingsStore(private val context: Context) {
             it[Keys.channelNumbers] = prefs.channelNumbers
             it[Keys.dense] = prefs.dense
             it[Keys.startChooser] = prefs.startChooser
+        }
+    }
+
+    val epgPrefs: Flow<EpgPrefs> = context.dataStore.data.map { p ->
+        EpgPrefs(enabled = p[Keys.epgEnabled] ?: true, shiftMinutes = p[Keys.epgShift] ?: 0)
+    }.distinctUntilChanged()
+
+    suspend fun saveEpgPrefs(prefs: EpgPrefs) {
+        context.dataStore.edit {
+            it[Keys.epgEnabled] = prefs.enabled
+            it[Keys.epgShift] = prefs.shiftMinutes
         }
     }
 
@@ -548,6 +570,7 @@ class SettingsStore(private val context: Context) {
                     kind = SourceKind.entries.firstOrNull { it.name == o.optString("kind") } ?: SourceKind.URL,
                     refreshOnStart = o.optBoolean("refresh", true),
                     id = id,
+                    epgUrl = o.optString("epg").ifBlank { null },
                 )
             }.distinctBy { it.id }
         }.getOrDefault(emptyList())
@@ -555,7 +578,7 @@ class SettingsStore(private val context: Context) {
 
     private fun encode(all: List<PlaylistConfig>): String = JSONArray().apply {
         all.forEach { c ->
-            put(JSONObject().put("id", c.id).put("name", c.name).put("source", c.source).put("kind", c.kind.name).put("refresh", c.refreshOnStart))
+            put(JSONObject().put("id", c.id).put("name", c.name).put("source", c.source).put("kind", c.kind.name).put("refresh", c.refreshOnStart).put("epg", c.epgUrl))
         }
     }.toString()
 

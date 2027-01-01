@@ -36,6 +36,13 @@ import com.demircantv.app.DemircanApp
 import com.demircantv.app.BuildConfig
 import com.demircantv.app.data.Backup
 import com.demircantv.app.data.ImportState
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.collectLatest
+import com.demircantv.core.epg.Programme
+import com.demircantv.core.epg.Guide
+import com.demircantv.app.data.EpgOrigin
+import com.demircantv.app.data.EpgRepository
+import com.demircantv.app.data.EpgPrefs
 import com.demircantv.app.data.PlaylistConfig
 import com.demircantv.app.data.SourceKind
 import com.demircantv.app.data.WatchProgress
@@ -73,13 +80,14 @@ sealed interface Screen {
     data class SeriesDetail(val seriesId: String) : Screen
 }
 
-enum class HomeTab { LIVE, MOVIES, SERIES, SETTINGS }
+enum class HomeTab { LIVE, MOVIES, SERIES, GUIDE, SETTINGS }
 
 /** The parts of Settings (screen 17), in the order of its side list. */
 enum class SettingsSection(val title: String, val subtitle: String) {
     LISTS("Listeler", "Listeler, yenileme"),
     GROUPS("Kategoriler", "Kendi kategorilerin, gizleme"),
     PLAYER("Oynatıcı", "Devam, tampon, altyazı görünümü"),
+    GUIDE("Rehber", "Yayın akışı adresi, saat farkı"),
     PARENTAL("Ebeveyn kilidi", "PIN ile kategori kilitle"),
     LOOK("Görünüm", "Kanal numaraları, liste yoğunluğu"),
     BACKUP("Yedek", "Ayarları dosyaya kaydet, geri yükle"),
@@ -145,6 +153,68 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** Every saved list (Settings › Listeler). */
     val playlists: StateFlow<List<PlaylistConfig>> =
         settings.playlists.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    // ---------------------------------------------------------------- guide (EPG)
+
+    private val epg = container.epg
+    val epgPrefs: StateFlow<EpgPrefs> = settings.epgPrefs.stateIn(viewModelScope, SharingStarted.Eagerly, EpgPrefs())
+    /** The guide with the time shift put on; empty while it is turned off. */
+    val guide: StateFlow<Guide> = combine(epg.guide, epgPrefs) { g, p -> if (p.enabled) g.shifted(p.shiftMinutes * 60_000L) else Guide.EMPTY }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, Guide.EMPTY)
+    val epgState: StateFlow<EpgRepository.State> = epg.state
+    private var epgJob: Job? = null
+    /** When the guide of a list was last fetched unasked: a failing address is not tried at every change. */
+    private val epgTried = HashMap<String, Long>()
+
+    init {
+        // The saved guide shows at once; a new one comes when it is half a day old or its address changed.
+        viewModelScope.launch {
+            combine(playlist, repo.fullLibrary, epgPrefs) { c, l, p -> Triple(c, l, p) }.collectLatest { (config, lib, prefs) ->
+                if (config == null || lib == null) return@collectLatest
+                epg.load(config.id)
+                if (!prefs.enabled) return@collectLatest
+                val urls = EpgRepository.urls(config, lib).second
+                val now = System.currentTimeMillis()
+                if (urls.isEmpty() || epg.isFresh(config.id, urls, now)) return@collectLatest
+                if (now - (epgTried[config.id] ?: 0L) < EPG_RETRY_MS) return@collectLatest
+                epgTried[config.id] = now
+                fetchGuide(config, lib.channels, urls)
+            }
+        }
+    }
+
+    /** Where the list in use gets its guide. */
+    fun epgOrigin(): EpgOrigin = playlist.value?.let { EpgRepository.urls(it, repo.fullLibrary.value).first } ?: EpgOrigin.NONE
+
+    /** "Şimdi yenile" in Settings › Rehber. */
+    fun refreshGuide() {
+        val config = playlist.value ?: return
+        val lib = repo.fullLibrary.value ?: return
+        val urls = EpgRepository.urls(config, lib).second
+        if (urls.isNotEmpty()) fetchGuide(config, lib.channels, urls)
+    }
+
+    private fun fetchGuide(config: PlaylistConfig, channels: List<Channel>, urls: List<String>) {
+        epgJob?.cancel()
+        epgJob = viewModelScope.launch { epg.refresh(config.id, urls, channels) }
+    }
+
+    fun saveEpgPrefs(prefs: EpgPrefs) {
+        viewModelScope.launch { settings.saveEpgPrefs(prefs) }
+    }
+
+    /** A guide address of the user's own for the list in use; null goes back to the list's. */
+    fun setEpgUrl(url: String?) {
+        val config = playlist.value ?: return
+        epgTried.remove(config.id)
+        viewModelScope.launch { settings.savePlaylist(config.copy(epgUrl = url?.trim()?.ifEmpty { null })) }
+    }
+
+    /** A programme opened from the guide or the channel's "now" line. */
+    data class ProgrammeInfo(val channel: Channel, val programme: Programme)
+
+    var programmeInfo by mutableStateOf<ProgrammeInfo?>(null)
     private val _parental = MutableStateFlow(ParentalPrefs())
     /** Set from the settings before the saved list opens, so the last channel cannot start unasked. */
     val parental: StateFlow<ParentalPrefs> = _parental.asStateFlow()
@@ -333,7 +403,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     fun savePlaylist(name: String, source: String, kind: SourceKind, refreshOnStart: Boolean) {
         val id = editingList?.id ?: if (playlists.value.isEmpty()) PlaylistConfig.MAIN_ID else PlaylistConfig.newId()
-        val config = PlaylistConfig(name.trim().ifEmpty { "Listem" }, source.trim(), kind, refreshOnStart, id)
+        val config = PlaylistConfig(name.trim().ifEmpty { "Listem" }, source.trim(), kind, refreshOnStart, id, epgUrl = editingList?.epgUrl)
         val old = playlist.value
         if (old != null && (old.id != config.id || old.source != config.source || old.kind != config.kind)) {
             if (previousConfig == null) previousConfig = old
@@ -414,6 +484,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             if (playlist.value?.id == id) activate(lists.first { it.id != id }, keepPrevious = false)
             settings.deletePlaylist(id)
             repo.deleteCache(gone)
+            epg.forget(id)
         }
     }
 
@@ -1308,6 +1379,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         const val RECENT_GROUP = "\u0000recent"
         private const val SLEEP_WARNING_MS = 60_000L
         private const val MAX_SHIFT_MS = 60_000L
+        private const val EPG_RETRY_MS = 60 * 60 * 1000L
         private const val MAX_BACKUP_BYTES = 8 * 1024 * 1024
         private const val SHIFT_SETTLE_MS = 700L
         private const val UPDATE_EVERY_MS = 20 * 60 * 60 * 1000L

@@ -75,6 +75,7 @@ private fun TabletContent(vm: MainViewModel) {
     SourcePicker(vm)
     TracksDialog(vm)
     SleepDialog(vm)
+    ProgrammeDialog(vm)
     PinDialog(vm) // last: over whichever dialog asked for it
 }
 

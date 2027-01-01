@@ -4,6 +4,7 @@ import android.app.Application
 import com.demircantv.app.data.AccessBlockInterceptor
 import com.demircantv.app.data.CookieGateInterceptor
 import com.demircantv.app.data.MemoryCookieJar
+import com.demircantv.app.data.EpgRepository
 import com.demircantv.app.data.PlaylistRepository
 import com.demircantv.app.data.SettingsStore
 import com.demircantv.app.data.Updater
@@ -32,6 +33,7 @@ class AppContainer(app: Application) {
 
     val settings = SettingsStore(app)
     val playlists = PlaylistRepository(app, http, userAgent)
+    val epg = EpgRepository(app, http, userAgent)
     val updater = Updater(
         context = app,
         http = http,

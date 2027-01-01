@@ -46,6 +46,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import com.demircantv.core.epg.Programme
+import com.demircantv.core.epg.Guide
 import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -428,6 +430,63 @@ class LaunchTest {
         compose.onNodeWithText("Oynatıcı").performClick()
         waitFor("Altyazı boyutu")
         shot("17-oynatici-ayarlari-2")
+    }
+
+    @Test
+    fun theGuideShowsWhatIsOnInTheListThePlayerAndItsOwnTab() {
+        waitFor("Liste ekle")
+        loadSample()
+        val epg = (compose.activity.application as DemircanApp).container.epg
+        val listId = vm.playlist.value?.id ?: PlaylistConfig.MAIN_ID
+        val now = System.currentTimeMillis()
+        val half = 30 * 60_000L
+        val start = now - now % half
+        val byName = vm.library.value!!.channels.associateBy { it.name }
+        val guide = Guide.of(
+            mapOf(
+                byName.getValue("TRT 1").id to listOf(
+                    Programme(start - 2 * half, start + half, "Ana Haber", description = "Günün önemli gelişmeleri ve hava durumu.", category = "Haber"),
+                    Programme(start + half, start + 4 * half, "Kuruluş Osman", subtitle = "152. Bölüm", category = "Dizi"),
+                    Programme(start + 4 * half, start + 7 * half, "Gece Sineması"),
+                ),
+                byName.getValue("Show TV").id to listOf(Programme(start - half, start + 2 * half, "Gündem Özel"), Programme(start + 2 * half, start + 5 * half, "Film: Yol")),
+                byName.getValue("NTV").id to listOf(Programme(start - 3 * half, start + half, "NTV Haber"), Programme(start + half, start + 3 * half, "Spor Gündemi")),
+            ),
+            now,
+        )
+        runBlocking { epg.showForTest(listId, guide) }
+        try {
+            waitFor("Ana Haber")
+            compose.runOnUiThread { vm.playChannel(byName.getValue("TRT 1")) }
+            waitFor("Kuruluş Osman", substring = true)
+            shot("20-canli-rehber")
+
+            compose.onNodeWithText("Şimdi").performClick()
+            waitFor("Günün önemli gelişmeleri ve hava durumu.")
+            shot("20-program")
+            compose.onNodeWithText("Kapat").performClick()
+
+            compose.onNodeWithText("Rehber").performClick()
+            waitFor("Rehberi olanlar", substring = true)
+            waitFor("Spor Gündemi")
+            shot("26-rehber")
+            compose.onNodeWithText("Kuruluş Osman").performClick()
+            waitFor("Kanalı aç")
+            compose.onNodeWithText("Kapat").performClick()
+
+            compose.runOnUiThread {
+                vm.settingsSection = SettingsSection.GUIDE
+                vm.tab = HomeTab.SETTINGS
+            }
+            waitFor("Saat farkı")
+            shot("17-rehber")
+        } finally {
+            runBlocking { epg.showForTest(listId, Guide.EMPTY) }
+            compose.runOnUiThread {
+                vm.settingsSection = null
+                vm.tab = HomeTab.LIVE
+            }
+        }
     }
 
     @Test

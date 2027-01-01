@@ -75,6 +75,7 @@ import com.demircantv.app.ui.theme.Dtv
 import com.demircantv.core.classify.ContentType
 import com.demircantv.core.classify.Reason
 import com.demircantv.core.library.Library
+import com.demircantv.core.epg.Programme
 import com.demircantv.core.merge.Channel
 
 private const val FAVORITES = MainViewModel.FAVORITES_GROUP
@@ -131,6 +132,7 @@ fun HomeScreen(vm: MainViewModel) {
                 HomeTab.LIVE -> LiveTab(vm, lib, rest)
                 HomeTab.MOVIES -> MoviesTab(vm, lib, rest)
                 HomeTab.SERIES -> SeriesTab(vm, lib, rest)
+                HomeTab.GUIDE -> GuideTab(vm, lib, rest)
                 HomeTab.SETTINGS -> SettingsScreen(vm, lib, rest)
             }
         }
@@ -164,6 +166,7 @@ private fun HomeRail(tab: HomeTab, updateReady: Boolean, onSelect: (HomeTab) -> 
         item(HomeTab.LIVE, R.drawable.ic_tv, "Canlı TV")
         item(HomeTab.MOVIES, R.drawable.ic_movie, "Filmler")
         item(HomeTab.SERIES, R.drawable.ic_series, "Diziler")
+        item(HomeTab.GUIDE, R.drawable.ic_guide, "Rehber")
         Spacer(Modifier.weight(1f))
         item(HomeTab.SETTINGS, R.drawable.ic_settings, "Ayarlar", dot = updateReady)
         Spacer(Modifier.height(8.dp))
@@ -203,6 +206,8 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     }
     // Previous / next channel follow what the list shows.
     LaunchedEffect(shown) { vm.setZapOrder(shown.all.map { it.id }) }
+    val guide by vm.guide.collectAsStateWithLifecycle()
+    val at = rememberNow()
 
     BoxWithConstraints(modifier.fillMaxHeight()) {
         // Side by side only in landscape: upright, the list would be a narrow strip beside an empty right half.
@@ -223,6 +228,8 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
                         onFavorite = { vm.toggleFavorite(ch.id) },
                         onLongPress = { vm.openChannelOptions(ch.id) },
                         locked = parental.active && vm.isLocked(ch),
+                        now = guide.now(ch.id, at),
+                        at = at,
                     )
                 }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -277,6 +284,9 @@ internal fun ChannelRow(
     onLongPress: (() -> Unit)? = null,
     /** In a category the parental lock closes: playing asks for the PIN. */
     locked: Boolean = false,
+    /** What the guide says is on, shown in place of the group. */
+    now: Programme? = null,
+    at: Long = 0L,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -295,8 +305,13 @@ internal fun ChannelRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(channel.name, color = Color.White, fontSize = if (dense) 16.sp else 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val sub = if (channel.sources.size > 1) "${channel.group} · ${channel.sources.size} kaynak" else channel.group
-            Text(sub, color = Dtv.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (now != null) {
+                Text(now.title, color = Dtv.TextSoft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ProgressLine(now.progress(at), Modifier.padding(top = 4.dp, end = 12.dp).fillMaxWidth())
+            } else {
+                val sub = if (channel.sources.size > 1) "${channel.group} · ${channel.sources.size} kaynak" else channel.group
+                Text(sub, color = Dtv.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         if (locked) Icon(painterResource(R.drawable.ic_lock), contentDescription = "Kilitli", tint = Dtv.Muted, modifier = Modifier.padding(horizontal = 6.dp).size(20.dp))
         if (onFavorite != null) {
@@ -358,6 +373,8 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boole
                 SourceChip(vm, Dtv.TextSoft, 15)
                 SleepPill(vm)
             }
+            val all by vm.library.collectAsStateWithLifecycle()
+            NowNext(vm, remember(channelId, all) { all?.channels?.firstOrNull { it.id == channelId } })
             val recentIds by vm.recentChannels.collectAsStateWithLifecycle()
             val before = remember(channelId, recentIds, lib) { vm.previousChannel() }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

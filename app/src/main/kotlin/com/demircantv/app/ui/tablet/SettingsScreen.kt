@@ -164,6 +164,7 @@ private fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, b
         when (section) {
             SettingsSection.LISTS -> ListsSection(vm, lib)
             SettingsSection.PLAYER -> PlayerSection(vm)
+            SettingsSection.GUIDE -> GuideSection(vm)
             SettingsSection.PARENTAL -> ParentalSection(vm, lib)
             SettingsSection.LOOK -> LookSection(vm)
             SettingsSection.BACKUP -> BackupSection(vm)

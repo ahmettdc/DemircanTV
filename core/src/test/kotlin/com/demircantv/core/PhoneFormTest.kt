@@ -43,7 +43,8 @@ class PhoneFormTest {
 
             // Another path, or no key: nothing.
             assertEquals(404, call(url.substringBeforeLast('/') + "/").first)
-            assertEquals(404, call(url.dropLast(1) + "0").first)
+            val wrongLast = if (url.last() == '0') '1' else '0' // one character off, never the same key
+            assertEquals(404, call(url.dropLast(1) + wrongLast).first)
             assertEquals(404, call(url.substringBeforeLast('/') + "/0123", "server=x").first)
 
             assertEquals(400, call(url, "server=&user=u").first)

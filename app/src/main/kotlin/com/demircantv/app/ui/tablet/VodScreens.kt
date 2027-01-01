@@ -384,7 +384,7 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                 }
             }
             Text(
-                "‹ Diziler",
+                vm.seriesBackLabel,
                 color = Dtv.TextSoft,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,

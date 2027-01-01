@@ -124,8 +124,8 @@ data class PlayerPrefs(
     val subtitleBackground: Int = 0,
 )
 
-/** A programme the user wants to be told about before it starts. */
-data class Reminder(val channelId: String, val channelName: String, val start: Long, val stop: Long, val title: String) {
+/** A programme the user wants to be told about before it starts; [listId] is the list it was set in (null before it was kept). */
+data class Reminder(val channelId: String, val channelName: String, val start: Long, val stop: Long, val title: String, val listId: String? = null) {
     val key: String get() = "$channelId@$start"
 }
 
@@ -345,7 +345,8 @@ class SettingsStore(private val context: Context) {
     suspend fun addReminder(r: Reminder) {
         edit { p ->
             val kept = p[Keys.reminders].orEmpty().filterNot { parseReminder(it)?.key == r.key }
-            val line = listOf(r.channelId, r.start.toString(), r.stop.toString(), r.channelName, r.title).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
+            // The list's id last: a line without it (from an earlier version) still reads.
+            val line = listOfNotNull(r.channelId, r.start.toString(), r.stop.toString(), r.channelName, r.title, r.listId).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
             p[Keys.reminders] = (kept + line).takeLast(MAX_REMINDERS).toSet()
         }
     }
@@ -366,7 +367,7 @@ class SettingsStore(private val context: Context) {
     private fun parseReminder(line: String): Reminder? {
         val f = line.split('\t')
         if (f.size < 5) return null
-        return Reminder(f[0], f[3], f[1].toLongOrNull() ?: return null, f[2].toLongOrNull() ?: return null, f[4])
+        return Reminder(f[0], f[3], f[1].toLongOrNull() ?: return null, f[2].toLongOrNull() ?: return null, f[4], f.getOrNull(5)?.ifEmpty { null })
     }
 
     val autoUpdate: Flow<Boolean> = context.dataStore.data.map { it[Keys.autoUpdate] ?: true }.distinctUntilChanged().flowOn(Dispatchers.Default)

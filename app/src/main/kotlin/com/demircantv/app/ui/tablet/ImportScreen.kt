@@ -154,11 +154,14 @@ fun ImportScreen(vm: MainViewModel) {
                             colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
                         ) { Text("Yeniden dene", fontWeight = FontWeight.ExtraBold) }
                         OutlinedButton(onClick = vm::changePlaylist) { Text("Adresi değiştir") }
-                        if (library != null) OutlinedButton(onClick = vm::finishImport) { Text("Eski listeyle devam et") }
+                        if (library != null && vm.canKeepLibrary) OutlinedButton(onClick = vm::finishImport) { Text("Eski listeyle devam et") }
                     }
                 }
                 else -> if (library != null) {
-                    OutlinedButton(onClick = vm::finishImport) { Text("Arka planda devam et") }
+                    if (vm.canKeepLibrary) OutlinedButton(onClick = vm::finishImport) { Text("Arka planda devam et") }
+                } else {
+                    // The first list: the download stops and the form opens again, to fix the address.
+                    OutlinedButton(onClick = vm::cancelImport) { Text("Vazgeç") }
                 }
             }
         }

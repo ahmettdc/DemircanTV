@@ -479,7 +479,7 @@ private fun AboutSection(vm: MainViewModel) {
                     fontSize = 14.sp,
                 )
                 Button(
-                    onClick = {
+                    onClick = outsideClick("Bu cihazda bu ayar ekranı yok; izni cihazın Ayarlar bölümünden ver.") {
                         context.startActivity(
                             Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

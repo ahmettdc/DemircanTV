@@ -413,7 +413,7 @@ private fun PlayerPane(
                     }
                 }
                 OutlinedButton(onClick = vm.player::togglePause) {
-                    Icon(painterResource(if (ui.playing) R.drawable.ic_pause else R.drawable.ic_play), contentDescription = if (ui.playing) "Duraklat" else "Oynat", modifier = Modifier.size(20.dp))
+                    Icon(painterResource(if (ui.showsPause) R.drawable.ic_pause else R.drawable.ic_play), contentDescription = if (ui.showsPause) "Duraklat" else "Oynat", modifier = Modifier.size(20.dp))
                 }
                 before?.let { ch ->
                     // Back to the channel watched before; pressed again, back here.

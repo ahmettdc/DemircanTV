@@ -3,6 +3,7 @@ package com.demircantv.app
 import android.app.Application
 import com.demircantv.app.data.AccessBlockInterceptor
 import com.demircantv.app.data.CookieGateInterceptor
+import com.demircantv.app.data.DueReminders
 import com.demircantv.app.data.MemoryCookieJar
 import com.demircantv.app.data.EpgRepository
 import com.demircantv.app.data.PlaylistRepository
@@ -34,6 +35,8 @@ class AppContainer(app: Application) {
     val settings = SettingsStore(app)
     val playlists = PlaylistRepository(app, http, userAgent)
     val epg = EpgRepository(app, http, userAgent)
+    /** A reminder due while the app is on screen (see [DueReminders]). */
+    val dueReminders = DueReminders()
     val updater = Updater(
         context = app,
         http = http,

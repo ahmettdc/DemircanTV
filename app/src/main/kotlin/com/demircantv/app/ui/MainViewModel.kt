@@ -192,6 +192,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun changePlaylist() {
+        stopPlayback() // the form has no player: the stream must not play on unseen
         screen = Screen.Onboarding
     }
 
@@ -204,6 +205,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun playChannel(channel: Channel, preferred: Map<String, String>, fullscreen: Boolean) {
         saveProgress()
         playingVodId = null
+        currentEpisode = null
         currentChannelId = channel.id
         // The chosen source goes first; the rest keep the quality order.
         val sources = preferred[channel.id]?.let { key -> channel.sources.sortedBy { if (SourceKey.of(it.url) == key) 0 else 1 } }
@@ -312,12 +314,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playEpisode(series: Series, episode: Episode) {
         playVod(episode.id, "${series.title} · S${episode.season} B${episode.number}", episode.source)
+        currentEpisode = series.id to episode.id
+    }
+
+    /** The series and episode playing, for "Sonraki bölüm". */
+    var currentEpisode by mutableStateOf<Pair<String, String>?>(null)
+        private set
+
+    /** The episode after the one playing, in season order; null at the series' end or for films. */
+    fun nextEpisode(): Pair<Series, Episode>? {
+        val (seriesId, episodeId) = currentEpisode ?: return null
+        val series = library.value?.series?.firstOrNull { it.id == seriesId } ?: return null
+        val i = series.episodes.indexOfFirst { it.id == episodeId }
+        return series.episodes.getOrNull(i + 1)?.takeIf { i >= 0 }?.let { series to it }
+    }
+
+    fun playNextEpisode() {
+        val (series, episode) = nextEpisode() ?: return
+        playEpisode(series, episode)
     }
 
     private fun playVod(id: String, title: String, source: Source) {
         saveProgress()
         clearSubtitleFiles()
         currentChannelId = null
+        currentEpisode = null
         playingVodId = id
         player.play(title, listOf(source), live = false, startMs = watchProgress.value[id]?.resumeAtMs ?: 0L)
         openPlayer()
@@ -330,9 +351,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { settings.saveProgress(id, position, length) }
     }
 
-    private fun stopPlayback() {
+    /** Stops whatever plays (the mini player's ✕ too). */
+    fun stopPlayback() {
         saveProgress()
         playingVodId = null
+        currentEpisode = null
         currentChannelId = null
         player.stop()
     }

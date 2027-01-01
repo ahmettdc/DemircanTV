@@ -6,8 +6,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.demircantv.app.ui.HomeTab
 import com.demircantv.app.ui.MainViewModel
 import com.demircantv.app.ui.Screen
 import com.demircantv.app.ui.theme.Dtv
@@ -16,19 +22,43 @@ import com.demircantv.app.ui.theme.Dtv
 @Composable
 fun TabletApp(vm: MainViewModel) {
     BackHandler(enabled = vm.canGoBack) { vm.back() }
+    val ui by vm.player.ui.collectAsStateWithLifecycle()
+    val screen = vm.screen
+    // A live stream plays on where its own player is not on screen: show it small, with its controls,
+    // so nothing plays unseen.
+    val mini = ui.active && ui.isLive && when (screen) {
+        Screen.Home -> vm.tab != HomeTab.LIVE
+        is Screen.SeriesDetail, Screen.Import -> true
+        else -> false
+    }
+    // Each screen keeps its search, filters and scroll while another is open (full screen, a series).
+    val saved = rememberSaveableStateHolder()
     Surface(color = Dtv.Ground, modifier = Modifier.fillMaxSize()) {
-        when (val screen = vm.screen) {
-            Screen.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Dtv.Accent)
+        Box(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalBottomInset provides if (mini) MINI_PLAYER_SPACE else 0.dp) {
+                saved.SaveableStateProvider(screen.key) {
+                    when (screen) {
+                        Screen.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Dtv.Accent)
+                        }
+                        Screen.Onboarding -> OnboardingScreen(vm)
+                        Screen.Import -> ImportScreen(vm)
+                        Screen.Home -> HomeScreen(vm)
+                        Screen.Player -> PlayerScreen(vm)
+                        is Screen.SeriesDetail -> SeriesScreen(vm, screen.seriesId)
+                    }
+                }
             }
-            Screen.Onboarding -> OnboardingScreen(vm)
-            Screen.Import -> ImportScreen(vm)
-            Screen.Home -> HomeScreen(vm)
-            Screen.Player -> PlayerScreen(vm)
-            is Screen.SeriesDetail -> SeriesScreen(vm, screen.seriesId)
+            if (mini) MiniPlayer(vm, ui)
         }
     }
     TestDialog(vm)
     SourcePicker(vm)
     TracksDialog(vm)
 }
+
+private val Screen.key: String
+    get() = when (this) {
+        is Screen.SeriesDetail -> "series:$seriesId"
+        else -> this::class.simpleName ?: "screen"
+    }

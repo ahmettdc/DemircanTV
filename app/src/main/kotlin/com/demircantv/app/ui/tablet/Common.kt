@@ -2,6 +2,7 @@ package com.demircantv.app.ui.tablet
 
 import android.app.Activity
 import android.content.Context
+import android.view.View
 import android.content.ContextWrapper
 import androidx.annotation.DrawableRes
 import androidx.annotation.OptIn
@@ -50,20 +51,34 @@ import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.demircantv.app.ui.theme.Dtv
 
-/** The video. One ExoPlayer is shared; whichever surface is on screen shows it. */
+/**
+ * The video. One ExoPlayer is shared; whichever surface is on screen shows it.
+ *
+ * [controls]: Media3's own controls (full screen). For [live] streams they keep only play/pause:
+ * a time bar, seeking and previous/next mean nothing there (the top bar changes channels).
+ */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoSurface(player: Player, modifier: Modifier = Modifier, controls: Boolean = false) {
+fun VideoSurface(player: Player, modifier: Modifier = Modifier, controls: Boolean = false, live: Boolean = false) {
     val view = LocalView.current
-    DisposableEffect(Unit) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
+    // The screen stays on while something plays or loads, not while paused or showing an error.
+    DisposableEffect(player) {
+        fun awake() = player.playWhenReady && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                view.keepScreenOn = awake()
+            }
+        }
+        view.keepScreenOn = awake()
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            view.keepScreenOn = false
+        }
     }
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
-                useController = controls
-                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                 setKeepContentOnPlayerReset(true)
                 this.player = player
             }
@@ -71,6 +86,16 @@ fun VideoSurface(player: Player, modifier: Modifier = Modifier, controls: Boolea
         update = {
             it.player = player
             it.useController = controls
+            // Without controls the screen draws its own spinner: one is enough.
+            it.setShowBuffering(if (controls) PlayerView.SHOW_BUFFERING_WHEN_PLAYING else PlayerView.SHOW_BUFFERING_NEVER)
+            it.setShowPreviousButton(false) // one item: Media3's previous/next do nothing
+            it.setShowNextButton(false)
+            it.setShowSubtitleButton(false) // "Ses ve altyazı" in the top bar does this
+            it.setShowFastForwardButton(!live)
+            it.setShowRewindButton(!live)
+            val time = if (live) View.GONE else View.VISIBLE
+            it.findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.visibility = time
+            it.findViewById<View>(androidx.media3.ui.R.id.exo_time)?.visibility = time
         },
         onRelease = { it.player = null },
         modifier = modifier,

@@ -1,5 +1,11 @@
 package com.demircantv.app.ui.tablet
 
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import com.demircantv.app.data.WatchProgress
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +61,7 @@ import com.demircantv.core.merge.ChannelNames
 /** Screen 22 (first step): film grid. Tap plays full screen. */
 @Composable
 fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
+    val progress by vm.watchProgress.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var group by rememberSaveable { mutableStateOf<String?>(null) }
     val chips = remember(lib) {
@@ -76,7 +83,7 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         modifier = modifier,
     ) {
         items(shown, key = { it.id }) { m ->
-            Poster(m.title, m.year?.toString() ?: m.group, m.poster) { vm.playMovie(m) }
+            Poster(m.title, m.year?.toString() ?: m.group, m.poster, progress[m.id]) { vm.playMovie(m) }
         }
     }
 }
@@ -105,7 +112,9 @@ fun SeriesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         modifier = modifier,
     ) {
         items(shown, key = { it.id }) { s ->
-            Poster(s.title, "${s.seasons.size} sezon · ${s.episodes.size} bölüm", s.poster) { vm.openSeries(s) }
+            // Xtream series get their episodes when opened: until then the group says more than "0 bölüm".
+            val info = if (s.episodes.isEmpty()) s.group else "${s.seasons.size} sezon · ${s.episodes.size} bölüm"
+            Poster(s.title, info, s.poster, null) { vm.openSeries(s) }
         }
     }
 }
@@ -141,6 +150,7 @@ private fun VodGrid(
             columns = GridCells.Adaptive(150.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(bottom = 16.dp + LocalBottomInset.current),
             modifier = Modifier.weight(1f),
             content = content,
         )
@@ -148,7 +158,7 @@ private fun VodGrid(
 }
 
 @Composable
-private fun Poster(title: String, subtitle: String, image: String?, onClick: () -> Unit) {
+private fun Poster(title: String, subtitle: String, image: String?, progress: WatchProgress?, onClick: () -> Unit) {
     Column(Modifier.clickable(onClick = onClick)) {
         Box(
             modifier = Modifier
@@ -164,11 +174,13 @@ private fun Poster(title: String, subtitle: String, image: String?, onClick: () 
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 16.sp,
                 maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(10.dp),
             )
             if (image != null) {
-                AsyncImage(model = image, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                AsyncImage(model = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
+            WatchMarks(progress, Modifier.align(Alignment.TopEnd), Modifier.align(Alignment.BottomStart))
         }
         Spacer(Modifier.height(6.dp))
         Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -176,10 +188,31 @@ private fun Poster(title: String, subtitle: String, image: String?, onClick: () 
     }
 }
 
+/** A ✓ for watched, or a bar for how far it got. */
+@Composable
+private fun WatchMarks(progress: WatchProgress?, checkAt: Modifier, barAt: Modifier) {
+    when {
+        progress == null -> Unit
+        progress.finished -> Icon(
+            painterResource(R.drawable.ic_check_circle),
+            contentDescription = "İzlendi",
+            tint = Dtv.Watched,
+            modifier = checkAt.padding(6.dp).size(26.dp).clip(CircleShape).background(Color(0xCC0B0F12)),
+        )
+        progress.resumeAtMs > 0 -> Box(barAt.fillMaxWidth().height(4.dp).background(Color(0x66000000))) {
+            Box(Modifier.fillMaxWidth(progress.fraction).fillMaxHeight().background(Dtv.Accent))
+        }
+    }
+}
+
+private val WatchProgress.fraction: Float
+    get() = if (durationMs <= 0) 0f else (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+
 /** Screen 29 (first step): seasons and episodes. */
 @Composable
 fun SeriesScreen(vm: MainViewModel, seriesId: String) {
     val library by vm.library.collectAsStateWithLifecycle()
+    val progress by vm.watchProgress.collectAsStateWithLifecycle()
     val series = library?.series?.firstOrNull { it.id == seriesId }
     if (series == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Dizi bulunamadı", color = Dtv.Muted) }
@@ -189,32 +222,64 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
     // An Xtream series has no episodes until they arrive; the first season is picked then.
     var picked by rememberSaveable(seriesId) { mutableStateOf<Int?>(null) }
     val season = picked?.takeIf { it in seasons } ?: seasons.keys.firstOrNull() ?: 1
-    Row(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-        Column(Modifier.width(320.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // Upright the details sit above the episodes, which then get the whole width.
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp)) {
+        val upright = maxWidth < 900.dp && maxWidth < maxHeight
+        val header: @Composable () -> Unit = {
+            val poster: @Composable () -> Unit = {
+                Box(
+                    Modifier.width(if (upright) 110.dp else 150.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp))
+                        .background(Brush.verticalGradient(listOf(colorFor(series.title), Color(0xFF0B0F12)))),
+                ) {
+                    if (series.poster != null) {
+                        AsyncImage(model = series.poster, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                }
+            }
+            val info: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(series.title, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    Text(
+                        if (series.episodes.isEmpty()) series.group else "${seasons.size} sezon · ${series.episodes.size} bölüm · ${series.group}",
+                        color = Dtv.Muted,
+                        fontSize = 15.sp,
+                    )
+                    Text("Özet ve oyuncular 3. aşamada TMDB'den gelecek.", color = Color(0xFF6F7C85), fontSize = 14.sp)
+                }
+            }
             Text(
                 "‹ Diziler",
                 color = Dtv.TextSoft,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable { vm.back() }.padding(vertical = 8.dp),
+                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).clickable { vm.back() }
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
             )
-            Box(
-                Modifier.width(150.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp))
-                    .background(Brush.verticalGradient(listOf(colorFor(series.title), Color(0xFF0B0F12)))),
-            ) {
-                if (series.poster != null) {
-                    AsyncImage(model = series.poster, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (upright) {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    poster()
+                    info()
+                }
+            } else {
+                poster()
+                info()
+            }
+        }
+        val layout: @Composable (@Composable ColumnScope.() -> Unit) -> Unit = { episodes ->
+            if (upright) {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    header()
+                    Spacer(Modifier.height(4.dp))
+                    episodes()
+                }
+            } else {
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                    Column(Modifier.width(320.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { header() }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { episodes() }
                 }
             }
-            Text(series.title, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-            Text(
-                if (series.episodes.isEmpty()) series.group else "${seasons.size} sezon · ${series.episodes.size} bölüm · ${series.group}",
-                color = Dtv.Muted,
-                fontSize = 15.sp,
-            )
-            Text("Özet ve oyuncular 3. aşamada TMDB'den gelecek.", color = Color(0xFF6F7C85), fontSize = 14.sp)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        layout {
             if (series.episodes.isEmpty()) {
                 val loading = vm.episodesLoading == seriesId
                 Column(
@@ -234,15 +299,20 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                         else -> Text("Bu dizide bölüm yok.", color = Dtv.TextSoft, fontSize = 17.sp)
                     }
                 }
-                return@Column
+                return@layout
             }
             ChipRow(
                 items = seasons.keys.map { ChipItem(it.toString(), if (it == 0) "Özel" else "$it. Sezon") },
                 selected = season.toString(),
                 onSelect = { key -> key?.toIntOrNull()?.let { picked = it } },
             )
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(bottom = LocalBottomInset.current),
+                modifier = Modifier.weight(1f),
+            ) {
                 items(seasons[season].orEmpty(), key = { it.id }) { ep ->
+                    val watch = progress[ep.id]
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -259,21 +329,38 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                             contentAlignment = Alignment.BottomStart,
                         ) {
                             Text("B${ep.number}", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, modifier = Modifier.padding(6.dp))
+                            if (watch != null && !watch.finished) WatchMarks(watch, Modifier, Modifier.align(Alignment.BottomStart))
                         }
                         Spacer(Modifier.width(14.dp))
-                        Text(
-                            "B${ep.number} · ${ep.title}",
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(painterResource(R.drawable.ic_play), contentDescription = "Oynat", tint = Dtv.Accent)
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "B${ep.number} · ${ep.title}",
+                                color = if (watch?.finished == true) Dtv.TextSoft else Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            when {
+                                watch == null -> Unit
+                                watch.finished -> Text("İzlendi", color = Dtv.Watched, fontSize = 14.sp)
+                                watch.resumeAtMs > 0 -> Text(
+                                    "Kaldığın yer: ${minutes(watch.positionMs)} / ${minutes(watch.durationMs)} dk",
+                                    color = Dtv.Muted,
+                                    fontSize = 14.sp,
+                                )
+                            }
+                        }
+                        if (watch?.finished == true) {
+                            Icon(painterResource(R.drawable.ic_check_circle), contentDescription = "İzlendi", tint = Dtv.Watched)
+                        } else {
+                            Icon(painterResource(R.drawable.ic_play), contentDescription = "Oynat", tint = Dtv.Accent)
+                        }
                     }
                 }
             }
         }
     }
 }
+
+private fun minutes(ms: Long): Long = ms / 60_000

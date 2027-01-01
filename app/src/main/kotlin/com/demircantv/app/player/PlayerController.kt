@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.OptIn
 import android.os.SystemClock
 import android.net.Uri
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.TrackSelectionOverride
@@ -99,6 +100,8 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         val subtitlesOff: Boolean = true,
         /** A film or episode that started where it was left: that moment, for "Baştan başla". */
         val resumedFromMs: Long? = null,
+        /** A film or episode that played to its end. */
+        val ended: Boolean = false,
     ) {
         val active: Boolean get() = sourceCount > 0
     }
@@ -144,7 +147,15 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         val reasons: List<String> = emptyList(),
     )
 
-    val player: ExoPlayer = ExoPlayer.Builder(appContext, Renderers(appContext)).build().apply {
+    val player: ExoPlayer = ExoPlayer.Builder(appContext, Renderers(appContext))
+        // Pauses for a call or another app's sound, and when headphones are unplugged or Bluetooth drops,
+        // instead of carrying on through the loudspeaker.
+        .setAudioAttributes(
+            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+            true,
+        )
+        .setHandleAudioBecomingNoisy(true)
+        .build().apply {
         // Films and series that carry a Turkish dub next to the original start in Turkish.
         trackSelectionParameters = trackSelectionParameters.buildUpon().setPreferredAudioLanguages("tr").build()
     }
@@ -219,9 +230,12 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         player.addListener(
             object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    _ui.update { it.copy(buffering = playbackState == Player.STATE_BUFFERING) }
+                    _ui.update { it.copy(buffering = playbackState == Player.STATE_BUFFERING, ended = it.ended && playbackState == Player.STATE_ENDED) }
                     if (playbackState == Player.STATE_ENDED && sources.isNotEmpty() && player.mediaItemCount > 0 && _ui.value.error == null) {
-                        if (_ui.value.isLive) liveEnded() else rememberPosition()
+                        if (_ui.value.isLive) liveEnded() else {
+                            rememberPosition()
+                            _ui.update { it.copy(ended = true) }
+                        }
                     }
                 }
 
@@ -332,7 +346,8 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     fun restartFromBeginning() {
         positionMs = 0L
         player.seekTo(0L)
-        _ui.update { it.copy(resumedFromMs = null) }
+        if (!player.playWhenReady) player.play()
+        _ui.update { it.copy(resumedFromMs = null, ended = false) }
     }
 
     fun dismissResumeNote() {
@@ -484,6 +499,7 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         playingSince = 0
         firstFrame = false
         pausedLive = false
+        if (_ui.value.ended) _ui.update { it.copy(ended = false) }
         if (start == C.TIME_UNSET) player.setMediaSource(mediaSource) else player.setMediaSource(mediaSource, start)
         player.prepare()
         player.playWhenReady = foreground

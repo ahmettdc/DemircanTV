@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -186,6 +187,82 @@ class LaunchTest {
         assertEquals(null, vm.player.ui.value.resumedFromMs)
     }
 
+    @Test
+    fun episodesShowWhatWasWatchedAndWhatComesNext() {
+        waitFor("Liste ekle")
+        loadSample()
+        val series = vm.library.value!!.series.first()
+        val (first, second) = series.episodes
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        Thread {
+            runBlocking {
+                settings.saveProgress(first.id, positionMs = 44 * 60_000L, durationMs = 45 * 60_000L)
+                settings.saveProgress(second.id, positionMs = 20 * 60_000L, durationMs = 45 * 60_000L)
+            }
+        }.apply { start(); join(10_000) }
+        compose.waitUntil(5_000) { vm.watchProgress.value.size >= 2 }
+
+        compose.runOnUiThread { vm.openSeries(series) }
+        waitFor("İzlendi")
+        waitFor("Kaldığın yer: 20 / 45 dk")
+        shot("29-izlendi")
+
+        compose.runOnUiThread { vm.playEpisode(series, first) }
+        assertEquals(second.id, vm.nextEpisode()?.second?.id)
+        compose.runOnUiThread { vm.playNextEpisode() }
+        assertEquals(series.id to second.id, vm.currentEpisode)
+        assertEquals(19 * 60_000L + 55_000L, vm.player.ui.value.resumedFromMs) // the next one also starts where it was left
+    }
+
+    @Test
+    fun aLiveChannelGoesOnInTheMiniPlayer() {
+        waitFor("Liste ekle")
+        loadSample()
+        compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }) }
+        compose.onNodeWithText("Filmler").performClick()
+        compose.onNodeWithContentDescription("Yayını kapat").assertExists()
+        compose.onNodeWithContentDescription("Tam ekran: NTV").assertExists()
+        shot("22-mini-oynatici")
+        compose.onNodeWithContentDescription("Yayını kapat").performClick()
+        compose.waitForIdle()
+        assertEquals(false, vm.player.ui.value.active)
+        assertTrue(compose.onAllNodesWithContentDescription("Yayını kapat").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun theSearchIsStillThereAfterFullScreen() {
+        waitFor("Liste ekle")
+        loadSample()
+        compose.onNodeWithText("Kanal ara").performTextInput("ntv")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Show TV").fetchSemanticsNodes().isEmpty() }
+        compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }, fullscreen = true) }
+        waitFor("Sonraki kanal", substring = false, description = true)
+        compose.runOnUiThread { vm.back() }
+        waitFor("ntv")
+        assertTrue(compose.onAllNodesWithText("Show TV").fetchSemanticsNodes().isEmpty())
+
+        // The films tab keeps its own search too.
+        compose.onNodeWithText("Filmler").performClick()
+        compose.onNodeWithText("Ara").performTextInput("kara")
+        compose.onNodeWithText("Canlı TV").performClick()
+        compose.onNodeWithText("Filmler").performClick()
+        waitFor("kara")
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h1280dp-port-mdpi")
+    fun uprightTheListGetsTheWidth() {
+        waitFor("Liste ekle")
+        loadSample()
+        shot("20-dikey-bos")
+        compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }) }
+        compose.waitForIdle()
+        shot("20-dikey")
+        compose.runOnUiThread { vm.openSeries(vm.library.value!!.series.first()) }
+        compose.waitForIdle()
+        shot("29-dikey-dizi")
+    }
+
     private fun loadSample() {
         File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)
         runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(PlaylistConfig("Test", "http://example.invalid/list.m3u", SourceKind.URL, false)) }
@@ -193,8 +270,11 @@ class LaunchTest {
         waitFor("Show TV") // not "Listeden bir kanal seç": the settings store outlives a test, so an earlier test's last channel may start
     }
 
-    private fun waitFor(text: String, substring: Boolean = false) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty() }
+    private fun waitFor(text: String, substring: Boolean = false, description: Boolean = false) {
+        compose.waitUntil(10_000) {
+            val nodes = if (description) compose.onAllNodesWithContentDescription(text) else compose.onAllNodesWithText(text, substring = substring)
+            nodes.fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     private fun shot(name: String) {

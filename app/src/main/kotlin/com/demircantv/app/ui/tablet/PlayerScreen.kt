@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -24,6 +23,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import com.demircantv.core.library.Episode
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +50,7 @@ fun PlayerScreen(vm: MainViewModel) {
     val ui by vm.player.ui.collectAsStateWithLifecycle()
     ImmersiveMode()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        VideoSurface(vm.player.player, Modifier.fillMaxSize(), controls = true)
+        VideoSurface(vm.player.player, Modifier.fillMaxSize(), controls = true, live = ui.isLive)
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -54,29 +58,35 @@ fun PlayerScreen(vm: MainViewModel) {
             modifier = Modifier.fillMaxWidth().safeDrawingPadding().padding(16.dp),
         ) {
             RoundIcon(R.drawable.ic_back, "Geri") { vm.back() }
-            Column(Modifier.weight(1f, fill = false)) {
-                Text(ui.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                SourceChip(vm, Dtv.TextSoft, 14)
-                ui.status?.let { status ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Yükleniyor · $status", color = Dtv.Muted, fontSize = 13.sp)
-                        Text(
-                            "Bağlantı testi",
-                            color = Dtv.Accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.startTest() }.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+            // Title and badge take the middle; the buttons stay at the right edge.
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(ui.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    SourceChip(vm, Dtv.TextSoft, 14)
+                    ui.status?.let { status ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Yükleniyor · $status", color = Dtv.Muted, fontSize = 13.sp)
+                            Text(
+                                "Bağlantı testi",
+                                color = Dtv.Accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.startTest() }.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                 }
+                if (ui.isLive) LiveBadge()
             }
-            if (ui.isLive) LiveBadge()
-            Spacer(Modifier.weight(1f))
             RoundIcon(R.drawable.ic_subtitles, "Ses ve altyazı") { vm.openTracks() }
             if (ui.isLive) {
                 RoundIcon(R.drawable.ic_skip_previous, "Önceki kanal") { vm.zap(-1) }
                 RoundIcon(R.drawable.ic_skip_next, "Sonraki kanal") { vm.zap(1) }
             }
+        }
+
+        if (ui.ended && ui.error == null) {
+            vm.nextEpisode()?.let { (_, next) -> NextEpisodeCard(vm, next, Modifier.align(Alignment.BottomEnd)) }
         }
 
         ui.resumedFromMs?.let { from ->
@@ -86,6 +96,50 @@ fun PlayerScreen(vm: MainViewModel) {
         ui.error?.let { message -> ErrorCard(vm, message, ui, Modifier.align(Alignment.Center)) }
     }
 }
+
+/** Screen 16: at an episode's end, the next one starts after a short count unless cancelled. */
+@Composable
+private fun NextEpisodeCard(vm: MainViewModel, next: Episode, modifier: Modifier) {
+    var cancelled by remember(next.id) { mutableStateOf(false) }
+    var left by remember(next.id) { mutableIntStateOf(NEXT_EPISODE_SECONDS) }
+    LaunchedEffect(next.id, cancelled) {
+        if (cancelled) return@LaunchedEffect
+        while (left > 0) {
+            delay(1_000)
+            left--
+        }
+        vm.playNextEpisode()
+    }
+    Column(
+        modifier = modifier
+            .safeDrawingPadding()
+            .padding(start = 24.dp, end = 24.dp, bottom = 96.dp) // above Media3's own bottom bar
+            .widthIn(max = 420.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xF2161D22))
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Sonraki bölüm", color = Dtv.Muted, fontSize = 15.sp)
+        Text(
+            "S${next.season} B${next.number} · ${next.title}",
+            color = Color.White,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = vm::playNextEpisode,
+                colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
+            ) { Text(if (cancelled) "Oynat" else "Şimdi oynat · $left", fontWeight = FontWeight.ExtraBold) }
+            if (!cancelled) OutlinedButton(onClick = { cancelled = true }) { Text("İptal") }
+        }
+    }
+}
+
+private const val NEXT_EPISODE_SECONDS = 10
 
 /** "Kaldığın yerden: 42:10 · Baştan başla", for a few seconds after a film continues where it was left. */
 @Composable

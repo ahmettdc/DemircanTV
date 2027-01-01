@@ -1,6 +1,9 @@
 package com.demircantv.app.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.em
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -38,7 +41,32 @@ private val scheme = darkColorScheme(
     error = Dtv.Live,
 )
 
+/**
+ * Line heights relative to the font size. Material's defaults are fixed (bodyLarge: 24 sp), so a
+ * 30 sp title that wraps drew its lines on top of each other.
+ */
+private val typography = Typography().run {
+    fun TextStyle.loose() = copy(lineHeight = 1.25.em)
+    Typography(
+        displayLarge = displayLarge.loose(),
+        displayMedium = displayMedium.loose(),
+        displaySmall = displaySmall.loose(),
+        headlineLarge = headlineLarge.loose(),
+        headlineMedium = headlineMedium.loose(),
+        headlineSmall = headlineSmall.loose(),
+        titleLarge = titleLarge.loose(),
+        titleMedium = titleMedium.loose(),
+        titleSmall = titleSmall.loose(),
+        bodyLarge = bodyLarge.loose(),
+        bodyMedium = bodyMedium.loose(),
+        bodySmall = bodySmall.loose(),
+        labelLarge = labelLarge.loose(),
+        labelMedium = labelMedium.loose(),
+        labelSmall = labelSmall.loose(),
+    )
+}
+
 @Composable
 fun DemircanTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, content = content)
+    MaterialTheme(colorScheme = scheme, typography = typography, content = content)
 }

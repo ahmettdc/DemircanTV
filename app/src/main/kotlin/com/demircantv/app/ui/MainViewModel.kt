@@ -1401,8 +1401,9 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         zapOrder = ids
     }
 
-    fun toggleFavorite(channelId: String) {
-        viewModelScope.launch { settings.toggleFavorite(channelId) }
+    /** A channel ("ch:…") or a series ("sr:…"): they share one set of favourites. */
+    fun toggleFavorite(id: String) {
+        viewModelScope.launch { settings.toggleFavorite(id) }
     }
 
     private fun forgetVod() {

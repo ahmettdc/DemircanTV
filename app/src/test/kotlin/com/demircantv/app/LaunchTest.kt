@@ -719,6 +719,56 @@ class LaunchTest {
     }
 
     @Test
+    fun seriesCanBeAddedToFavourites() {
+        waitFor("Liste ekle")
+        loadSample()
+        val series = vm.library.value!!.series.first()
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        suspend fun takeOff() {
+            if (series.id in settings.favorites.first()) settings.toggleFavorite(series.id)
+        }
+        // The settings store outlives a test: start with the series off the favourites.
+        offMain { takeOff() }
+        compose.waitUntil(5_000) { series.id !in vm.favorites.value }
+        try {
+            compose.runOnUiThread { vm.tab = HomeTab.SERIES }
+            waitFor("1 dizi")
+            chip("Favoriler").performClick()
+            waitFor("Henüz favori dizi yok. Bir dizinin afişindeki yıldıza dokun.")
+            chip("Tümü").performClick()
+
+            // The star on the poster.
+            compose.onNodeWithContentDescription("Kuzey Güney: favorilere ekle").performClick()
+            compose.waitUntil(5_000) { series.id in vm.favorites.value }
+            waitFor("Kuzey Güney: favorilerden çıkar", description = true)
+            chip("Favoriler").performClick()
+            waitFor("1 / 1 dizi")
+            shot("diziler-favoriler")
+
+            // The series' own page shows it, and takes it off again.
+            compose.onNodeWithText("2 sezon · 3 bölüm").performClick()
+            waitFor("Favorilerde")
+            shot("29-dizi-favori")
+            compose.onNodeWithText("Favorilerde").performClick()
+            compose.waitUntil(5_000) { series.id !in vm.favorites.value }
+            waitFor("Favorilere ekle")
+            compose.onNodeWithText("Favorilere ekle").performClick()
+            compose.waitUntil(5_000) { series.id in vm.favorites.value }
+
+            // A long press on the poster offers it too.
+            compose.runOnUiThread { vm.back() }
+            waitFor("1 / 1 dizi")
+            compose.onNodeWithText("2 sezon · 3 bölüm").performTouchInput { longClick() }
+            waitFor("Favorilerden çıkar")
+            compose.onNodeWithText("Favorilerden çıkar").performClick()
+            compose.waitUntil(5_000) { series.id !in vm.favorites.value }
+            waitFor("Henüz favori dizi yok. Bir dizinin afişindeki yıldıza dokun.")
+        } finally {
+            offMain { takeOff() }
+        }
+    }
+
+    @Test
     fun episodesShowWhatWasWatchedAndWhatComesNext() {
         waitFor("Liste ekle")
         loadSample()

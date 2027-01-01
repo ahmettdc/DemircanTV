@@ -125,15 +125,18 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     }
 }
 
-/** Series grid; tap opens the series (screen 29). */
+/** Series grid; tap opens the series (screen 29). The ☆ on a poster, or a long press, makes it a favourite. */
 @Composable
 fun SeriesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     val continueAll by vm.continueWatching.collectAsStateWithLifecycle()
+    val favorites by vm.favorites.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var group by rememberSaveable { mutableStateOf<String?>(null) }
-    val chips = remember(lib) { groupChips(lib.series.map { it.group }) }
-    val shown = rememberShown(lib, query, group, typing = query.isNotEmpty()) {
-        filterItems(lib.series, query, groupChosen = group != null, inGroup = { it.group == group }, text = { it.searchText })
+    val chips = remember(lib, favorites) { groupChips(lib.series.map { it.group }, favorites = lib.series.count { it.id in favorites }) }
+    // Favourites change the grid only while "Favoriler" is chosen.
+    val favoritesShown = favorites.takeIf { group == FAVORITES }
+    val shown = rememberShown(lib, query, group, favoritesShown, typing = query.isNotEmpty()) {
+        filterItems(lib.series, query, groupChosen = group != null, inGroup = { inVodGroup(it.id, it.group, group, favorites) }, text = { it.searchText })
     }
     VodGrid(
         vm = vm,
@@ -149,21 +152,54 @@ fun SeriesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         empty = when {
             query.isNotBlank() -> "“${query.trim()}” için dizi bulunamadı."
             lib.series.isEmpty() -> "Bu listede dizi yok."
+            group == FAVORITES -> "Henüz favori dizi yok. Bir dizinin afişindeki yıldıza dokun."
             else -> "Bu grupta dizi yok."
         },
         goOn = remember(continueAll) { continueAll.filter { it.series != null } },
         modifier = modifier,
     ) { s ->
+        var menu by remember { mutableStateOf(false) }
+        val favorite = s.id in favorites
         // Xtream series get their episodes when opened: until then the group says more than "0 bölüm".
         val info = if (s.episodes.isEmpty()) s.group else "${s.seasons.size} sezon · ${s.episodes.size} bölüm"
-        Poster(s.title, info, s.poster, null) { vm.openSeries(s) }
+        Box {
+            Poster(
+                s.title,
+                info,
+                s.poster,
+                null,
+                onLongPress = { menu = true },
+                longPressLabel = "Favori seçenekleri",
+                favorite = favorite,
+                onFavorite = { vm.toggleFavorite(s.id) },
+            ) { vm.openSeries(s) }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Dtv.Panel) {
+                FavoriteMenuItem(favorite) {
+                    menu = false
+                    vm.toggleFavorite(s.id)
+                }
+            }
+        }
     }
 }
 
-private fun groupChips(groups: List<String>): List<ChipItem> {
+private const val FAVORITES = MainViewModel.FAVORITES_GROUP
+
+/** In the chosen chip: all (null), the favourites, or one group of the list. */
+private fun inVodGroup(id: String, itemGroup: String, group: String?, favorites: Set<String>): Boolean = when (group) {
+    null -> true
+    FAVORITES -> id in favorites
+    else -> itemGroup == group
+}
+
+/** "Tümü", then "Favoriler" when [favorites] is given (its count, empty too), then every group. */
+private fun groupChips(groups: List<String>, favorites: Int? = null): List<ChipItem> {
     val counts = groups.groupingBy { it }.eachCount()
     val short = shortNames(counts.keys)
-    return listOf(ChipItem(null, "Tümü", groups.size)) + counts.map { (g, n) -> ChipItem(g, short[g] ?: g, n) }
+    return listOfNotNull(
+        ChipItem(null, "Tümü", groups.size),
+        favorites?.let { ChipItem(FAVORITES, "Favoriler", it) },
+    ) + counts.map { (g, n) -> ChipItem(g, short[g] ?: g, n) }
 }
 
 /** "2.345 film", or while a group or a search narrows it, "12 / 2.345 film". */
@@ -228,7 +264,8 @@ private fun <T> VodGrid(
 
 /**
  * [onWatched]: a ✓ in the corner marks it watched or takes the mark off (a long press does too,
- * through [onLongPress]'s menu).
+ * through [onLongPress]'s menu). [onFavorite]: a ☆ in the other corner adds it to the favourites
+ * or takes it off.
  */
 @Composable
 private fun Poster(
@@ -237,10 +274,13 @@ private fun Poster(
     image: String?,
     progress: WatchProgress?,
     onLongPress: (() -> Unit)? = null,
+    longPressLabel: String = "İzlendi işareti",
     onWatched: (() -> Unit)? = null,
+    favorite: Boolean = false,
+    onFavorite: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    Column(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongPress, onLongClickLabel = if (onLongPress != null) "İzlendi işareti" else null)) {
+    Column(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongPress, onLongClickLabel = if (onLongPress != null) longPressLabel else null)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -273,6 +313,16 @@ private fun Poster(
                         contentDescription = if (done) "$title: izlendi işaretini kaldır" else "$title: izlendi olarak işaretle",
                         tint = if (done) Dtv.Watched else Color.White.copy(alpha = 0.85f),
                         modifier = Modifier.size(30.dp).clip(CircleShape).background(Color(0xCC0B0F12)).padding(2.dp),
+                    )
+                }
+            }
+            if (onFavorite != null) {
+                IconButton(onClick = onFavorite, modifier = Modifier.align(Alignment.TopStart).size(48.dp)) {
+                    Icon(
+                        painterResource(if (favorite) R.drawable.ic_star else R.drawable.ic_star_outline),
+                        contentDescription = if (favorite) "$title: favorilerden çıkar" else "$title: favorilere ekle",
+                        tint = if (favorite) Dtv.Accent else Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(30.dp).clip(CircleShape).background(Color(0xCC0B0F12)).padding(4.dp),
                     )
                 }
             }
@@ -325,6 +375,21 @@ private fun WatchedMenuItem(watched: Boolean, onClick: () -> Unit) = DropdownMen
     modifier = Modifier.heightIn(min = 52.dp),
 )
 
+/** "Favorilere ekle" or "Favorilerden çıkar". */
+@Composable
+private fun FavoriteMenuItem(favorite: Boolean, onClick: () -> Unit) = DropdownMenuItem(
+    text = { Text(if (favorite) "Favorilerden çıkar" else "Favorilere ekle", color = Color.White, fontSize = 16.sp) },
+    leadingIcon = {
+        Icon(
+            painterResource(if (favorite) R.drawable.ic_star_outline else R.drawable.ic_star),
+            contentDescription = null,
+            tint = if (favorite) Dtv.TextSoft else Dtv.Accent,
+        )
+    },
+    onClick = onClick,
+    modifier = Modifier.heightIn(min = 52.dp),
+)
+
 /** A ✓ for watched (at [modifier]), or a bar for how far it got (at [barAt]). */
 @Composable
 private fun WatchMarks(progress: WatchProgress?, modifier: Modifier, barAt: Modifier) {
@@ -350,6 +415,7 @@ private val WatchProgress.fraction: Float
 fun SeriesScreen(vm: MainViewModel, seriesId: String) {
     val library by vm.library.collectAsStateWithLifecycle()
     val progress by vm.watchProgress.collectAsStateWithLifecycle()
+    val favorites by vm.favorites.collectAsStateWithLifecycle()
     val series = library?.series?.firstOrNull { it.id == seriesId }
     if (series == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Dizi bulunamadı", color = Dtv.Muted) }
@@ -381,6 +447,17 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                         color = Dtv.Muted,
                         fontSize = 15.sp,
                     )
+                    val favorite = series.id in favorites
+                    OutlinedButton(onClick = { vm.toggleFavorite(series.id) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Icon(
+                            painterResource(if (favorite) R.drawable.ic_star else R.drawable.ic_star_outline),
+                            contentDescription = null,
+                            tint = Dtv.Accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (favorite) "Favorilerde" else "Favorilere ekle")
+                    }
                 }
             }
             Text(

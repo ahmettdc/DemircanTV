@@ -21,7 +21,7 @@ Tek APK iki cihazda da çalışır. 1. aşamada her yerde dokunmatik arayüz aç
 - Yükleme ekranı: indirme, okuma, ayırma adımları ve sonuç sayıları.
 - Canlı TV: arama, gruplar, favoriler, küçük oynatıcı, tam ekran, önceki/sonraki kanal.
 - Aynı kanalın kaynakları birleşir (4K > FHD > HD > SD); biri açılmazsa sıradakine geçilir.
-- Filmler ve diziler: ızgara, sezon ve bölüm listesi.
+- Filmler ve diziler: ızgara, sezon ve bölüm listesi. Diziler favorilere eklenir (afişteki yıldız, afişe basılı tutma ya da dizi sayfasındaki düğme) ve "Favoriler" çipinde toplanır.
 - Ayarlar: liste yenileme/değiştirme, grupların tahmin edilen türü.
 - Her açılışta listeyi arka planda yeniler; açılmazsa son kayıtlı liste kullanılır.
 

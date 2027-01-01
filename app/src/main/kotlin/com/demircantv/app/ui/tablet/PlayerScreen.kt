@@ -63,6 +63,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -199,11 +201,21 @@ fun PlayerScreen(vm: MainViewModel) {
         }
         val stop = vm.keys.listen { event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@listen false
+            if (keyState.controlsShown) poke++ // moving between the buttons keeps them up
             val key = RemoteKeys.player(event.keyCode, keyState, event.repeatCount) ?: return@listen false
             act(key)
             true
         }
         onDispose { stop() }
+    }
+
+    // With a remote the open controls start on play/pause: OK pauses, the arrows go on from there.
+    val playFocus = remember { FocusRequester() }
+    LaunchedEffect(controls, tv, locked) {
+        if (controls && tv && !locked) {
+            delay(50) // the controls are composed first
+            runCatching { playFocus.requestFocus() }
+        }
     }
 
     val gestures = remember(vm, window, audio) {
@@ -326,6 +338,7 @@ fun PlayerScreen(vm: MainViewModel) {
                 onHelp = { help = true },
                 menuOpen = menu,
                 onMenu = { menu = it },
+                playFocus = playFocus,
             )
         }
 
@@ -422,6 +435,7 @@ private fun Controls(
     onHelp: () -> Unit,
     menuOpen: Boolean,
     onMenu: (Boolean) -> Unit,
+    playFocus: FocusRequester,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // A narrow window (split screen, a phone): the buttons used less go into ⋮, so the bar fits.
@@ -491,7 +505,7 @@ private fun Controls(
             ) {
                 if (canSeek) SkipButton(forward = false) { vm.player.seekBy(-SKIP_MS); onPoke() }
                 Box(
-                    modifier = Modifier.size(76.dp).clip(CircleShape).background(Color(0x80000000)).clickable {
+                    modifier = Modifier.size(76.dp).focusRequester(playFocus).clip(CircleShape).background(Color(0x80000000)).clickable {
                         vm.player.togglePause()
                         onPoke()
                     },

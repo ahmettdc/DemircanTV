@@ -24,6 +24,19 @@ object SubtitleText {
     private val VTT_TIME = Regex("""(?:\d{1,2}:)?\d{2}:\d{2}\.\d{1,3}\s*-->""")
     private val MICRO_DVD = Regex("""^\{\d+\}\{\d+\}""", RegexOption.MULTILINE)
 
+    /**
+     * A subtitle in the stream itself written as Windows-1254 but read as Windows-1252 on the way:
+     * "Sað ol", "planladýðým þeyler". These six letters are not Turkish; each stands for the one
+     * Windows-1254 has in its place. Returns the index of each changed character, or none.
+     */
+    fun turkishRepairs(text: CharSequence): List<Pair<Int, Char>> = buildList {
+        text.forEachIndexed { i, c -> MOJIBAKE[c]?.let { add(i to it) } }
+    }
+
+    fun repairTurkish(text: String): String = text.map { MOJIBAKE[it] ?: it }.joinToString("")
+
+    private val MOJIBAKE = mapOf('ð' to 'ğ', 'Ð' to 'Ğ', 'ý' to 'ı', 'Ý' to 'İ', 'þ' to 'ş', 'Þ' to 'Ş')
+
     fun prepare(bytes: ByteArray, fileName: String? = null): Prepared {
         if (bytes.size > MAX_BYTES) throw UnsupportedSubtitleException("Altyazı dosyası çok büyük.")
         val (text, charset) = decode(bytes)

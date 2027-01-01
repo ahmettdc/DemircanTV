@@ -45,6 +45,8 @@ import androidx.lifecycle.SavedStateHandle
 import android.content.ActivityNotFoundException
 import android.os.Looper
 import android.view.KeyEvent
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.performSemanticsAction
 import com.demircantv.app.ui.tablet.NO_FILE_PICKER
 import com.demircantv.app.ui.tablet.openOutside
 import com.demircantv.app.ui.tablet.phoneFormAddress
@@ -1082,16 +1084,16 @@ class LaunchTest {
         compose.onNodeWithText("Tam ekran").performClick()
         compose.waitUntil(5_000) { vm.screen == Screen.Player }
         dismissGestureHelp()
+        // The player opens with its controls: Back hides them, the screen stays.
+        compose.onNodeWithContentDescription("Kanallar").assertExists()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Kanallar").fetchSemanticsNodes().isEmpty() }
+        assertEquals(Screen.Player, vm.screen)
         val first = vm.currentChannelId
         press(KeyEvent.KEYCODE_DPAD_UP)
         assertTrue("▲ changed the channel", vm.currentChannelId != first)
         press(KeyEvent.KEYCODE_CHANNEL_DOWN)
         assertEquals(first, vm.currentChannelId)
-
-        compose.onNodeWithContentDescription("Kanallar").assertExists()
-        press(KeyEvent.KEYCODE_BACK)
-        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Kanallar").fetchSemanticsNodes().isEmpty() }
-        assertEquals(Screen.Player, vm.screen)
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         waitFor("Kanallar", description = true)
         press(KeyEvent.KEYCODE_BACK)
@@ -1149,6 +1151,91 @@ class LaunchTest {
             }
         } finally {
             phoneFormAddress = { com.demircantv.core.phone.PhoneForm.lanAddress() }
+            compose.runOnUiThread { vm.setForceTvUi(false) }
+            compose.waitUntil(5_000) { !vm.tvUi.value }
+        }
+    }
+
+    /** The first list, once loaded, opens the start screen, as the app opens with it. */
+    @Test
+    fun theFirstListOpensTheStartScreen() {
+        FakeKeyStore.install() // the lists are saved encrypted
+        waitFor("Liste ekle")
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        val file = File(compose.activity.cacheDir, "ilk.m3u").apply { writeText(SAMPLE) }
+        try {
+            compose.runOnUiThread { vm.savePlaylist("Ev listesi", android.net.Uri.fromFile(file).toString(), SourceKind.FILE, false) }
+            waitFor("İzlemeye başla")
+            compose.onNodeWithText("İzlemeye başla").performClick()
+            compose.waitUntil(5_000) { vm.screen == Screen.Start }
+            waitFor("Ne izleyelim?")
+            assertEquals(null, vm.currentChannelId)
+        } finally {
+            offMain {
+                settings.playlists.first().forEach { settings.deletePlaylist(it.id) }
+                withTimeoutOrNull(5_000) { settings.playlists.first { it.isEmpty() } }
+            }
+        }
+    }
+
+    /** The TV has no small player: leaving the live picture stops the stream. */
+    @Test
+    fun onTheTvLeavingLiveStopsTheStream() {
+        waitFor("Liste ekle")
+        loadSample()
+        try {
+            compose.runOnUiThread { vm.setForceTvUi(true) }
+            compose.waitUntil(5_000) { vm.tvUi.value }
+            compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }) }
+            waitFor("CANLI")
+            compose.onNodeWithText("Filmler").performClick()
+            compose.waitUntil(5_000) { !vm.player.ui.value.active }
+            assertTrue(compose.onAllNodesWithContentDescription("Yayını kapat").fetchSemanticsNodes().isEmpty())
+        } finally {
+            compose.runOnUiThread { vm.setForceTvUi(false) }
+            compose.waitUntil(5_000) { !vm.tvUi.value }
+        }
+    }
+
+    /** Ayarlar › Görünüm › Arayüz ölçeği shrinks everything. */
+    @Test
+    fun theInterfaceScaleShrinksEverything() {
+        waitFor("Liste ekle")
+        loadSample()
+        val before = compose.onNodeWithText("Canlı TV").fetchSemanticsNode().boundsInRoot.height
+        try {
+            compose.runOnUiThread { vm.saveLookPrefs(vm.lookPrefs.value.copy(uiScale = 70)) }
+            compose.waitUntil(5_000) { vm.lookPrefs.value.uiScale == 70 }
+            compose.waitForIdle()
+            val after = compose.onNodeWithText("Canlı TV").fetchSemanticsNode().boundsInRoot.height
+            assertTrue("70 %: $before → $after", after / before in 0.62f..0.78f)
+            compose.runOnUiThread { vm.tab = HomeTab.SETTINGS; vm.settingsSection = SettingsSection.LOOK }
+            waitFor("Arayüz ölçeği")
+            shot("31-olcek-70")
+        } finally {
+            compose.runOnUiThread { vm.saveLookPrefs(vm.lookPrefs.value.copy(uiScale = 0)) }
+            compose.waitUntil(5_000) { vm.lookPrefs.value.uiScale == 0 }
+        }
+    }
+
+    /** With a remote the arrows pass over the search box: the keyboard comes only with OK. */
+    @Test
+    fun onTheTvTheSearchBoxWaitsForOk() {
+        waitFor("Liste ekle")
+        loadSample()
+        try {
+            compose.runOnUiThread { vm.setForceTvUi(true) }
+            compose.waitUntil(5_000) { vm.tvUi.value }
+            val box = compose.onNode(hasText("Kanal ara") and SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText))
+            box.performSemanticsAction(SemanticsActions.RequestFocus)
+            compose.waitForIdle()
+            box.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            box.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.SetText))
+            box.performTextInput("Habert")
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Show TV").fetchSemanticsNodes().isEmpty() }
+            channelRow("Habertürk").assertExists()
+        } finally {
             compose.runOnUiThread { vm.setForceTvUi(false) }
             compose.waitUntil(5_000) { !vm.tvUi.value }
         }

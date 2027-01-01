@@ -1,5 +1,10 @@
 package com.demircantv.app
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
 import com.demircantv.app.data.ReminderAlarms
 import android.annotation.SuppressLint
 import android.content.Intent
@@ -52,11 +57,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
+            val look by vm.lookPrefs.collectAsStateWithLifecycle()
+            val scale = (look.uiScale.takeIf { it > 0 } ?: vm.defaultUiScale) / 100f
+            val base = LocalDensity.current
+            // Ayarlar › Görünüm › Arayüz ölçeği: everything smaller or larger, layouts get the room in dp.
+            CompositionLocalProvider(LocalDensity provides Density(base.density * scale, base.fontScale)) {
             DemircanTheme {
                 Box(Modifier.fillMaxSize()) {
                     TabletApp(vm)
                     ReminderBanner(vm) // over every screen
                 }
+            }
             }
         }
         if (savedInstanceState == null) openFromIntent(intent)

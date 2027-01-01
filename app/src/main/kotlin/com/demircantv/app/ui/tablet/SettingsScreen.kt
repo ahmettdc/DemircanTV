@@ -433,6 +433,18 @@ private fun LookSection(vm: MainViewModel) {
             vm.saveLookPrefs(look.copy(dense = it == 1))
         }
     }
+    Card {
+        val scale = look.uiScale.takeIf { it > 0 } ?: vm.defaultUiScale
+        Text("Arayüz ölçeği", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "Küçültünce ekrana daha çok şey sığar. Bu cihazda varsayılan %${vm.defaultUiScale}.",
+            color = Dtv.Muted,
+            fontSize = 14.sp,
+        )
+        Segmented(UI_SCALES.map { "%$it" }, UI_SCALES.indexOf(scale), Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
+            vm.saveLookPrefs(look.copy(uiScale = UI_SCALES[it]))
+        }
+    }
 }
 
 // ---------------------------------------------------------------- about
@@ -614,6 +626,9 @@ internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChan
         )
     }
 }
+
+/** Ayarlar › Görünüm › Arayüz ölçeği, in percent. */
+private val UI_SCALES = listOf(100, 90, 85, 80, 70)
 
 /** The small player's width and margin (MiniPlayer.kt), less the section's own margin. */
 private val MINI_PLAYER_ROOM = 300.dp

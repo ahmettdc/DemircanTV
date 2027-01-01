@@ -21,12 +21,20 @@ class RemoteKeysTest {
     private val film = PlayerKeyState(live = false, controlsShown = false, canSeek = true)
 
     @Test
-    fun okShowsTheControlsThenPlaysAndPauses() {
+    fun okShowsTheControlsThenTheArrowsAndOkBelongToThem() {
         assertEquals(PlayerKey.ShowControls, RemoteKeys.player(KeyEvent.KEYCODE_DPAD_CENTER, film))
-        assertEquals(PlayerKey.TogglePause, RemoteKeys.player(KeyEvent.KEYCODE_DPAD_CENTER, film.copy(controlsShown = true)))
-        // Some remotes send ENTER for OK; a held OK does not toggle again and again.
-        assertEquals(PlayerKey.TogglePause, RemoteKeys.player(KeyEvent.KEYCODE_ENTER, live.copy(controlsShown = true)))
-        assertNull(RemoteKeys.player(KeyEvent.KEYCODE_DPAD_CENTER, film.copy(controlsShown = true), repeat = 3))
+        // Some remotes send ENTER for OK; a held OK does not open and close again and again.
+        assertEquals(PlayerKey.ShowControls, RemoteKeys.player(KeyEvent.KEYCODE_ENTER, live))
+        assertNull(RemoteKeys.player(KeyEvent.KEYCODE_DPAD_CENTER, film, repeat = 3))
+        // Open controls: OK presses the button in focus, the arrows move between buttons (no seek, no zap).
+        val open = film.copy(controlsShown = true)
+        listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP).forEach {
+            assertNull(RemoteKeys.player(it, open))
+        }
+        assertNull(RemoteKeys.player(KeyEvent.KEYCODE_DPAD_UP, live.copy(controlsShown = true)))
+        // The media keys and CH ± still work.
+        assertEquals(PlayerKey.Seek(60_000), RemoteKeys.player(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, open))
+        assertEquals(PlayerKey.Zap(1), RemoteKeys.player(KeyEvent.KEYCODE_CHANNEL_UP, live.copy(controlsShown = true)))
     }
 
     @Test

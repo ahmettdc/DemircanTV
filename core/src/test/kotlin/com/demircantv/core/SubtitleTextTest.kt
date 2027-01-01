@@ -12,6 +12,15 @@ class SubtitleTextTest {
     private val srt = "1\n00:00:01,000 --> 00:00:02,500\nŞişli'de ığdırlı Ömer çağırdı\n"
 
     @Test
+    fun aStreamsMisreadTurkishIsRepaired() {
+        assertEquals("Sağ ol dostum.", SubtitleText.repairTurkish("Sað ol dostum."))
+        assertEquals("Var ya, bizim için planladığım şeylere inanamayacaksın.", SubtitleText.repairTurkish("Var ya, bizim için planladýðým þeylere inanamayacaksýn."))
+        assertEquals("İŞĞ çöü", SubtitleText.repairTurkish("ÝÞÐ çöü"))
+        assertEquals(emptyList(), SubtitleText.turkishRepairs("Doğru yazılmış şey"))
+        assertEquals(listOf(2 to 'ğ'), SubtitleText.turkishRepairs("Saðlam"))
+    }
+
+    @Test
     fun turkishWindowsFileBecomesReadable() {
         val prepared = SubtitleText.prepare(srt.toByteArray(Charset.forName("windows-1254")), "Bolum 3.srt")
         assertEquals(srt, prepared.text)

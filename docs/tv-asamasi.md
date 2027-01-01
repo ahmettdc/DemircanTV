@@ -22,6 +22,12 @@ Tuşlar: güç, Ambilight, YouTube, Rakuten TV, Prime Video, Netflix, SOURCES, A
 | **Cihazda denenecek** | INFO 165, GUIDE 172, MENU 82, CAPTIONS 175, TV_TELETEXT 233, SEARCH 84 | EXIT'in Android karşılığı yok |
 | Sistemin tuşları | Home, ses ± ve sessiz, güç, SOURCES, uygulama tuşları | Uygulama bunları tüketmemeli |
 
+**Tuş testi sonucu (0.1.35, Philips 55PUS8057):**
+- Gelenler: yön tuşları 19–22, OK 23, REW 89, PLAY 126, FF 90, STOP 86, PAUSE 127, CH± 166/167, 0–9 (7–16), renk tuşları 183–186, SUBTITLE (CAPTIONS) 175, TEXT 233. scanCode'lar dolu (örn. renk tuşları 398–401), rakamlarda 0.
+- **Gelmeyenler: INFO, TV GUIDE, MENU, Arama.** Bunları TV kendisi kullanıyor. Aşağıdaki eşlemede INFO'nun işi KIRMIZI'ya, TV GUIDE'ın işi başka bir tuşa (MAVİ ya da TEXT, 1. adımda karar) geçer.
+- **Görüntü modu tek: 3840×2160 60 Hz.** `supportedModes` başka mod bildirmiyor; 2. adımdaki `preferredDisplayModeId` ile kare hızı eşleştirme bu cihazda çalışmayabilir. O adımdan önce `Surface.setFrameRate` ve TV'nin kendi ayarları (ör. "doğal hareket", otomatik kare hızı) araştırılacak.
+- Dosya seçici var (`com.mobisystems.fileman` ve sistemin seçicisi). TV doğru algılanıyor.
+
 Önerilen tuş eşlemesi. Eşleme tek bir tabloda (`RemoteKeys.kt`) tutulacak, tuş testinden sonra kesinleşecek:
 
 - **Listeler:**
@@ -46,11 +52,14 @@ Tuşlar: güç, Ambilight, YouTube, Rakuten TV, Prime Video, Netflix, SOURCES, A
 
 Her madde bir sürüm.
 
-0. **Deneme sürümü** (yapıldı; kullanıcının tuş testi ekran görüntüsü bekleniyor)
+0. **Deneme sürümü** (yapıldı, tuş testi sonucu yukarıda)
    - Ayarlar › Hakkında › **Tuş testi**: son 6 basış (ad, keyCode, scanCode, tekrar), basılan tuşların listesi, görüntü modları (✓ kullanılan), dosya seçici, TV algılandı mı. Tuşların hepsini tutar (sistemin ses/Home/güç tuşları hariç); Geri'ye 2 sn içinde ikinci basış çıkar. Sayfa TV'de kaydırılamadığı için tam sayfa açılır, küçük oynatıcı gizlenir.
    - TV algılama `isTelevision()` (`ui/RemoteKeys.kt`). "TV arayüzünü zorla" yalnız tablette, Tuş testi sayfasında görünür (`force_tv_ui`). Şimdilik tek etkisi: tam ekranda hareket tanıtımı çıkmaz. Resim içinde resim yalnız gerçek TV'de kapalı.
    - Tuşlar `MainActivity.dispatchKeyEvent` → `RemoteKeyDispatch` ile dinleyen ekrana gider (odak gerekmez). Alınan basışın bırakılışı da alınır, böylece Geri iki iş yapmaz.
-   - Oynatıcı (`RemoteKeys.player`): OK kontrolleri açar, açıkken oynat/duraklat. Canlıda CH ± ve ▲▼ kanal (▲ = CH+). Filmde ◀▶ ±10 sn (8 tekrardan sonra ±30 sn), FF/REW ±60 sn. PLAY/PAUSE/PLAY_PAUSE her yerde; STOP filmde kaldığı yeri saklayıp çıkar, canlıda duraklatır. Geri önce kontrolleri kapatır. Kanal çekmecesi, tanıtım ve hata kartı açıkken yön tuşları, OK ve Geri onlara kalır; kilitte hiçbir tuş çalışmaz.
+   - Oynatıcı (`RemoteKeys.player`): kontroller kapalıyken OK kontrolleri açar, canlıda CH ± ve ▲▼ kanal değiştirir (▲ = CH+), filmde ◀▶ ±10 sn sarar (8 tekrardan sonra ±30 sn). Kontroller açıkken yön tuşları düğmeler arasında gezer ve OK odaktaki düğmeye basar; odak oynat/duraklat'ta başlar (0.1.36'da düzeltildi: önceden ▶ düğmelere gitmek yerine sarıyordu). CH ± ve FF/REW (±60 sn) her zaman çalışır. PLAY/PAUSE/PLAY_PAUSE her yerde; STOP filmde kaldığı yeri saklayıp çıkar, canlıda duraklatır. Geri önce kontrolleri kapatır. Kanal çekmecesi, tanıtım ve hata kartı açıkken yön tuşları, OK ve Geri onlara kalır; kilitte hiçbir tuş çalışmaz.
+   - **Arayüz ölçeği** (Ayarlar › Görünüm): %100/90/85/80/70, `LocalDensity` ile bütün arayüze uygulanır. Seçilmemişse TV'de %85, tablette %100.
+   - TV'de arama kutusu (`SearchField`) oklarla geçilir; klavye yalnız OK ile açılır, odak kutudan çıkınca kapanır (`LocalTvUi`).
+   - TV'de küçük oynatıcı yok: canlı yayının görüntüsünden çıkınca (başka sekme, dizi, giriş ekranı) yayın durur. İlk liste yüklenince "İzlemeye başla" giriş ekranını açar.
    - **Telefonla Xtream girişi (QR):** TV'de (ya da zorlanmış TV arayüzünde) Xtream formunun başında QR çıkar. Telefon, TV'nin ev ağında açtığı tek kullanımlık sayfaya gider (`core/phone/PhoneForm.kt`; adreste rastgele 128 bit anahtar, başka yol 404, form kapanınca durur). Gelen bilgiler yalnız forma yazılır, "Kaydet ve yükle"ye TV'den basılır. Trafik ev ağında şifresiz http'dir; 3. adımdaki eşleştirme şifreli olacak.
 1. **TV iskeleti**
    - `androidx.tv:tv-material` (güncel sürümüne bakılacak): odakta büyüyen Surface/Card/Button ve NavigationDrawer.

@@ -1,5 +1,14 @@
 package com.demircantv.app.ui.tablet
 
+import com.demircantv.app.ui.RemoteKeys
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -233,10 +242,38 @@ private fun GroupListDialog(items: List<ChipItem>, current: String?, words: Chip
     )
 }
 
-/** Search box with a clear button. */
+/** The remote-control behaviour is on (a TV, or forced): see [com.demircantv.app.ui.MainViewModel.tvUi]. */
+val LocalTvUi = staticCompositionLocalOf { false }
+
+/**
+ * Search box with a clear button. With a remote, the arrows pass over it: the keyboard opens only on
+ * OK, and the box is left for the list again when the focus moves on.
+ */
 @Composable
 fun SearchField(query: String, onQuery: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+    val tv = LocalTvUi.current
+    var editing by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val field = remember { FocusRequester() }
+    LaunchedEffect(editing) {
+        if (editing) {
+            field.requestFocus()
+            keyboard?.show()
+        }
+    }
+    val remote = if (!tv) Modifier else Modifier
+        .focusRequester(field)
+        .onFocusChanged { if (!it.isFocused) editing = false }
+        .onPreviewKeyEvent { e ->
+            if (!editing && e.type == KeyEventType.KeyUp && RemoteKeys.isOk(e.nativeKeyEvent.keyCode)) {
+                editing = true
+                true
+            } else {
+                !editing && e.type == KeyEventType.KeyDown && RemoteKeys.isOk(e.nativeKeyEvent.keyCode)
+            }
+        }
     OutlinedTextField(
+        readOnly = tv && !editing,
         value = query,
         onValueChange = onQuery,
         placeholder = { Text(placeholder) },
@@ -245,7 +282,7 @@ fun SearchField(query: String, onQuery: (String) -> Unit, placeholder: String, m
             { IconButton(onClick = { onQuery("") }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Aramayı temizle") } }
         },
         singleLine = true,
-        modifier = modifier,
+        modifier = modifier.then(remote),
     )
 }
 

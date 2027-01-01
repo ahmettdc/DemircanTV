@@ -94,7 +94,7 @@ enum class SettingsSection(val title: String, val subtitle: String) {
     PLAYER("Oynatıcı", "Devam, tampon, altyazı görünümü"),
     GUIDE("Rehber", "Yayın akışı adresi, saat farkı"),
     PARENTAL("Ebeveyn kilidi", "PIN ile grup kilitle"),
-    LOOK("Görünüm", "Kanal numaraları, liste yoğunluğu"),
+    LOOK("Görünüm", "Kanal numaraları, liste yoğunluğu, ölçek"),
     BACKUP("Yedek", "Ayarları dosyaya kaydet, geri yükle"),
     SYNC("Eşitleme", "TV ile · 2. aşama"),
     ABOUT("Hakkında", "Sürüm ve otomatik güncelleme"),
@@ -109,6 +109,8 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     private val container = (app as DemircanApp).container
     private val settings = container.settings
     private val repo = container.playlists
+    /** The list downloading is the first one added (none on screen before): "İzlemeye başla" opens the start screen. */
+    private var firstImport = false
 
     /** The buffer is chosen when the player is made, so its setting is kept where it can be read at once. */
     private val boot = app.getSharedPreferences(BOOT_PREFS, android.content.Context.MODE_PRIVATE)
@@ -423,6 +425,8 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     val autoUpdate: StateFlow<Boolean> = settings.autoUpdate.stateIn(viewModelScope, SharingStarted.Eagerly, true)
     /** The device is a TV (UiModeManager says so). */
     val isTvDevice: Boolean = isTelevision(app)
+    /** The interface's size in percent when none was chosen: the TV draws the tablet's screens at about 960 × 540 dp. */
+    val defaultUiScale: Int get() = if (isTvDevice) 85 else 100
     val forceTvUi: StateFlow<Boolean> = settings.forceTvUi.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     /** The remote-control behaviour: on a TV, or forced on a tablet to try it. */
     val tvUi: StateFlow<Boolean> = settings.forceTvUi.map { isTvDevice || it }.stateIn(viewModelScope, SharingStarted.Eagerly, isTvDevice)
@@ -602,6 +606,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             liveGroup = null // another list's groups
         }
         resumeAfterForm = false
+        firstImport = library.value == null
         screen = Screen.Import
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
@@ -681,6 +686,13 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             // The new list did not load: go on with the old one, under its own name and address.
             previousConfig = null
             viewModelScope.launch { listsChange { settings.savePlaylist(old) } }
+        }
+        // The first list: the start screen, as the app opens with it.
+        val toStart = firstImport && library.value != null && currentChannelId == null && lookPrefs.value.startChooser
+        firstImport = false
+        if (toStart) {
+            screen = Screen.Start
+            return
         }
         screen = Screen.Home
         if (currentChannelId == null) viewModelScope.launch { resumeLastChannel() }

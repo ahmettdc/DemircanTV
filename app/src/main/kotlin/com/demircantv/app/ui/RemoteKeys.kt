@@ -75,9 +75,12 @@ object RemoteKeys {
             KeyEvent.KEYCODE_MEDIA_REWIND -> return if (s.canSeek) PlayerKey.Seek(-FAR_SKIP_MS) else null
         }
         if (s.overlay) return null
+        if (keyCode == KeyEvent.KEYCODE_BACK) return if (s.controlsShown) PlayerKey.HideControls else null
+        // The controls are open: the arrows go from button to button and OK presses the one in focus
+        // (play/pause first), as on any TV.
+        if (s.controlsShown) return null
         return when {
-            isOk(keyCode) -> if (repeat > 0) null else if (s.controlsShown) PlayerKey.TogglePause else PlayerKey.ShowControls
-            keyCode == KeyEvent.KEYCODE_BACK -> if (s.controlsShown) PlayerKey.HideControls else null
+            isOk(keyCode) -> if (repeat > 0) null else PlayerKey.ShowControls
             // ▲ is the next channel, as CH+ (the TV's own habit).
             keyCode == KeyEvent.KEYCODE_DPAD_UP -> if (s.live) PlayerKey.Zap(1) else null
             keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> if (s.live) PlayerKey.Zap(-1) else null

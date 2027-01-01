@@ -142,6 +142,8 @@ data class LookPrefs(
     val dense: Boolean = false,
     /** The app opens on a choice of Canlı TV, Filmler and Diziler; off: straight into Canlı TV. */
     val startChooser: Boolean = true,
+    /** The whole interface's size in percent; 0: the device's own (85 on a TV, 100 on the tablet). */
+    val uiScale: Int = 0,
 )
 
 // A settings file that cannot be read starts empty rather than crashing every start.
@@ -198,6 +200,7 @@ class SettingsStore(private val context: Context) {
         val channelNumbers = booleanPreferencesKey("channel_numbers")
         val dense = booleanPreferencesKey("dense_list")
         val startChooser = booleanPreferencesKey("start_chooser")
+        val uiScale = intPreferencesKey("ui_scale")
         val epgEnabled = booleanPreferencesKey("epg_enabled")
         val epgShift = intPreferencesKey("epg_shift")
         val reminders = stringSetPreferencesKey("reminders")
@@ -317,7 +320,7 @@ class SettingsStore(private val context: Context) {
     }
 
     val lookPrefs: Flow<LookPrefs> = context.dataStore.data.map { p ->
-        LookPrefs(channelNumbers = p[Keys.channelNumbers] ?: true, dense = p[Keys.dense] ?: false, startChooser = p[Keys.startChooser] ?: true)
+        LookPrefs(channelNumbers = p[Keys.channelNumbers] ?: true, dense = p[Keys.dense] ?: false, startChooser = p[Keys.startChooser] ?: true, uiScale = p[Keys.uiScale] ?: 0)
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun saveLookPrefs(prefs: LookPrefs) {
@@ -325,6 +328,7 @@ class SettingsStore(private val context: Context) {
             it[Keys.channelNumbers] = prefs.channelNumbers
             it[Keys.dense] = prefs.dense
             it[Keys.startChooser] = prefs.startChooser
+            it[Keys.uiScale] = prefs.uiScale
         }
     }
 

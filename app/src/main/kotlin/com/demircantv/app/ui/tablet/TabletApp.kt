@@ -8,6 +8,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -25,7 +26,11 @@ import com.demircantv.app.ui.theme.Dtv
 fun TabletApp(vm: MainViewModel) {
     val prefs by vm.playerPrefs.collectAsStateWithLifecycle()
     // Every picture (full screen, under the list, small, picture in picture) shows subtitles the same way.
-    CompositionLocalProvider(LocalSubtitleLook provides SubtitleLook(prefs.subtitleSize, prefs.subtitleBackground)) {
+    val tv by vm.tvUi.collectAsStateWithLifecycle()
+    CompositionLocalProvider(
+        LocalSubtitleLook provides SubtitleLook(prefs.subtitleSize, prefs.subtitleBackground),
+        LocalTvUi provides tv,
+    ) {
         TabletContent(vm)
     }
 }
@@ -45,12 +50,16 @@ private fun TabletContent(vm: MainViewModel) {
     val screen = vm.screen
     // A live stream plays on where its own player is not on screen: show it small, with its controls,
     // so nothing plays unseen.
-    // Not over the key test, which needs the whole page.
-    val mini = ui.active && ui.isLive && !vm.keyTestOpen && when (screen) {
+    val offScreen = ui.active && ui.isLive && when (screen) {
         Screen.Home -> vm.tab != HomeTab.LIVE
         is Screen.SeriesDetail, Screen.Import, Screen.Start -> true
         else -> false
     }
+    val tv by vm.tvUi.collectAsStateWithLifecycle()
+    // The TV has no small player: leaving the live picture stops the stream.
+    if (offScreen && tv) LaunchedEffect(Unit) { vm.stopPlayback() }
+    // Not over the key test, which needs the whole page.
+    val mini = offScreen && !tv && !vm.keyTestOpen
     Surface(color = Dtv.Ground, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
             CompositionLocalProvider(LocalBottomInset provides if (mini) MINI_PLAYER_SPACE else 0.dp) {

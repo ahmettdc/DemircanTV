@@ -55,6 +55,10 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
+import android.text.SpannableStringBuilder
+import com.demircantv.core.util.SubtitleText
 import coil3.compose.AsyncImage
 import com.demircantv.app.ui.theme.Dtv
 
@@ -69,6 +73,8 @@ import com.demircantv.app.ui.theme.Dtv
 fun VideoSurface(player: Player, modifier: Modifier = Modifier, fill: Boolean = false) {
     val view = LocalView.current
     val look = LocalSubtitleLook.current
+    // The subtitles are drawn by a view of our own, fed with the lines repaired (see repairedCue).
+    val cueView = remember { arrayOfNulls<SubtitleView>(1) }
     // The screen stays on while something plays or loads, not while paused or showing an error.
     DisposableEffect(player) {
         fun awake() = player.playWhenReady && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
@@ -76,8 +82,13 @@ fun VideoSurface(player: Player, modifier: Modifier = Modifier, fill: Boolean = 
             override fun onEvents(player: Player, events: Player.Events) {
                 view.keepScreenOn = awake()
             }
+
+            override fun onCues(cueGroup: CueGroup) {
+                cueView[0]?.setCues(cueGroup.cues.map(::repairedCue))
+            }
         }
         view.keepScreenOn = awake()
+        cueView[0]?.setCues(player.currentCues.cues.map(::repairedCue))
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
@@ -91,16 +102,39 @@ fun VideoSurface(player: Player, modifier: Modifier = Modifier, fill: Boolean = 
                 useController = false
                 setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 this.player = player
+                // PlayerView's own subtitles stay hidden; ours, over the picture, get the repaired lines.
+                val frame = findViewById<android.view.ViewGroup>(androidx.media3.ui.R.id.exo_content_frame)
+                if (frame != null && subtitleView != null) {
+                    subtitleView?.visibility = android.view.View.GONE
+                    val own = SubtitleView(ctx)
+                    frame.addView(own, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT))
+                    own.setCues(player.currentCues.cues.map(::repairedCue))
+                    cueView[0] = own
+                }
             }
         },
         update = {
             it.player = player
             it.resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-            it.subtitleView?.applyLook(look)
+            (cueView[0] ?: it.subtitleView)?.applyLook(look)
         },
-        onRelease = { it.player = null },
+        onRelease = {
+            it.player = null
+            cueView[0] = null
+        },
         modifier = modifier,
     )
+}
+
+/** A line from the stream with Turkish read through the wrong code page ("Sað ol") set right; styling kept. */
+@OptIn(UnstableApi::class)
+internal fun repairedCue(cue: Cue): Cue {
+    val text = cue.text ?: return cue
+    val repairs = SubtitleText.turkishRepairs(text)
+    if (repairs.isEmpty()) return cue
+    val fixed = SpannableStringBuilder(text)
+    repairs.forEach { (i, c) -> fixed.replace(i, i + 1, c.toString()) }
+    return cue.buildUpon().setText(fixed).build()
 }
 
 /** Settings › Oynatıcı: subtitle size (0–3) and what is behind it (0 outline, 1 half box, 2 black box). */

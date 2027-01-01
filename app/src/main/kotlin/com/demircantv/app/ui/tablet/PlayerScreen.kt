@@ -3,6 +3,7 @@ package com.demircantv.app.ui.tablet
 import android.content.Context
 import android.media.AudioManager
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -62,6 +63,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,6 +91,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.demircantv.app.R
 import com.demircantv.app.player.PlayerController
 import com.demircantv.app.ui.MainViewModel
+import com.demircantv.app.ui.PlayerKey
+import com.demircantv.app.ui.PlayerKeyState
+import com.demircantv.app.ui.RemoteKeys
 import com.demircantv.app.ui.theme.Dtv
 import com.demircantv.core.library.Episode
 import kotlin.math.abs
@@ -100,6 +105,7 @@ import kotlinx.coroutines.delay
  * brightness on the left half, volume on the right, a sideways swipe changes channel (films: seeks),
  * two fingers fit or fill, a double tap skips 10 s in films. A lock ignores touches; the drawer
  * lists channels while the stream goes on. Screen 27's error card shows when nothing plays.
+ * A remote's keys work too (the table is in [RemoteKeys]).
  */
 @Composable
 fun PlayerScreen(vm: MainViewModel) {
@@ -122,7 +128,9 @@ fun PlayerScreen(vm: MainViewModel) {
     /** The ⋮ menu is open: the controls (and the menu with them) stay. */
     var menu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(seen) { if (seen == false) help = true }
+    val tv by vm.tvUi.collectAsStateWithLifecycle()
+    // The touch gestures' help means nothing with a remote.
+    LaunchedEffect(seen, tv) { if (seen == false && !tv) help = true }
     LaunchedEffect(controls, poke, ui.playing, drawer, help, locked, menu) {
         if (controls && ui.playing && !drawer && !help && !locked && !menu) {
             delay(HIDE_CONTROLS_MS)
@@ -147,6 +155,55 @@ fun PlayerScreen(vm: MainViewModel) {
             locked -> lockNote++
             else -> drawer = false
         }
+    }
+
+    // The remote's keys: RemoteKeys decides, this does it.
+    val keyState by rememberUpdatedState(
+        PlayerKeyState(
+            live = ui.isLive,
+            controlsShown = controls && !locked,
+            canSeek = !ui.isLive && ui.seekable && ui.error == null,
+            overlay = drawer || help || ui.error != null,
+            locked = locked,
+        ),
+    )
+    DisposableEffect(vm) {
+        fun act(key: PlayerKey) {
+            val now = vm.player.ui.value
+            when (key) {
+                PlayerKey.ShowControls -> controls = true
+                PlayerKey.HideControls -> {
+                    controls = false
+                    menu = false
+                }
+                PlayerKey.TogglePause -> vm.player.togglePause()
+                PlayerKey.Play -> if (!now.showsPause) vm.player.togglePause()
+                PlayerKey.Pause -> if (now.showsPause) vm.player.pause()
+                PlayerKey.Stop -> if (now.isLive) {
+                    if (now.showsPause) vm.player.pause()
+                    controls = true
+                } else {
+                    vm.back() // the place is kept
+                }
+                is PlayerKey.Zap -> {
+                    vm.zap(key.delta)
+                    feedback = if (key.delta > 0) Feedback(R.drawable.ic_skip_next, "Sonraki kanal") else Feedback(R.drawable.ic_skip_previous, "Önceki kanal")
+                }
+                is PlayerKey.Seek -> {
+                    vm.player.seekBy(key.deltaMs)
+                    val forward = key.deltaMs > 0
+                    feedback = Feedback(R.drawable.ic_replay, "${if (forward) "+" else "−"}${abs(key.deltaMs) / 1000} sn", mirrored = forward)
+                }
+            }
+            poke++
+        }
+        val stop = vm.keys.listen { event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@listen false
+            val key = RemoteKeys.player(event.keyCode, keyState, event.repeatCount) ?: return@listen false
+            act(key)
+            true
+        }
+        onDispose { stop() }
     }
 
     val gestures = remember(vm, window, audio) {
@@ -302,7 +359,7 @@ private const val HIDE_CONTROLS_MS = 4_000L
 /** Below this width the top bar keeps only Geri, the title, Kanallar and ⋮. */
 private val COMPACT_WIDTH = 600.dp
 private const val FEEDBACK_MS = 900L
-private const val SKIP_MS = 10_000L
+private const val SKIP_MS = RemoteKeys.SKIP_MS
 /** A swipe across the whole height changes brightness or volume by this much (1 = 100 %). */
 private const val VERTICAL_GAIN = 1.2f
 /** Part of the width a sideways swipe must cover to change channel. */

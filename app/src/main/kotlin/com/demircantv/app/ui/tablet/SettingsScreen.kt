@@ -80,6 +80,14 @@ fun SettingsScreen(vm: MainViewModel, shown: Library, modifier: Modifier) {
     // Everything, with what the parental lock hides from the lists too.
     val full by vm.fullLibrary.collectAsStateWithLifecycle()
     val lib = full ?: shown
+    if (vm.keyTestOpen) {
+        // The whole page: on the TV the arrows are the test's, so nothing may sit below the fold.
+        Column(
+            modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) { KeyTestSection(vm) { vm.keyTestOpen = false } }
+        return
+    }
     BoxWithConstraints(modifier.fillMaxHeight()) {
         val wide = maxWidth >= 840.dp
         val section = vm.settingsSection
@@ -452,6 +460,11 @@ private fun AboutSection(vm: MainViewModel) {
                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Dtv.Watched.copy(alpha = 0.15f)).padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
+    }
+    Card {
+        Text("Tuş testi", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text("Kumandanın tuşları, ekranın görüntü modları ve dosya seçici: TV'de neyin çalıştığını gösterir.", color = Dtv.Muted, fontSize = 14.sp)
+        OutlinedButton(onClick = { vm.keyTestOpen = true }) { Text("Tuş testini aç") }
     }
     if (!vm.updater.supported) {
         Card {

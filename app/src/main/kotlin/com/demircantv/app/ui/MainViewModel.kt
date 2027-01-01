@@ -68,6 +68,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
@@ -420,6 +421,13 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     val playerPrefs: StateFlow<PlayerPrefs> = settings.playerPrefs.stateIn(viewModelScope, SharingStarted.Eagerly, PlayerPrefs())
     val lookPrefs: StateFlow<LookPrefs> = settings.lookPrefs.stateIn(viewModelScope, SharingStarted.Eagerly, LookPrefs())
     val autoUpdate: StateFlow<Boolean> = settings.autoUpdate.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    /** The device is a TV (UiModeManager says so). */
+    val isTvDevice: Boolean = isTelevision(app)
+    val forceTvUi: StateFlow<Boolean> = settings.forceTvUi.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    /** The remote-control behaviour: on a TV, or forced on a tablet to try it. */
+    val tvUi: StateFlow<Boolean> = settings.forceTvUi.map { isTvDevice || it }.stateIn(viewModelScope, SharingStarted.Eagerly, isTvDevice)
+    /** The remote's keys, handed over by the activity to whichever screen listens (see [RemoteKeyDispatch]). */
+    val keys = RemoteKeyDispatch()
     /** Null until read: the gesture help must not flash up before the stored answer is known. */
     val gesturesSeen: StateFlow<Boolean?> = settings.gesturesSeen.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val updater = container.updater
@@ -1735,6 +1743,13 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     var settingsSection by mutableStateOf<SettingsSection?>(null)
 
+    /** Ayarlar › Hakkında › Tuş testi is open over the section. */
+    var keyTestOpen by mutableStateOf(false)
+
+    fun setForceTvUi(on: Boolean) {
+        viewModelScope.launch { settings.setForceTvUi(on) }
+    }
+
     /** Full-screen video: fit (bars) or fill (cropped), switched by pinching. */
     var fillVideo by mutableStateOf(false)
 
@@ -1813,7 +1828,10 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     private suspend fun resumeLastChannel() {
         val id = settings.lastChannel.first() ?: return
         val channel = library.value?.channels?.firstOrNull { it.id == id }?.takeUnless(::isLocked) ?: return
-        playChannel(channel, settings.sourceOrder.first(), fullscreen = false)
+        val order = settings.sourceOrder.first()
+        // A channel chosen while the store was read stays: the last one does not replace it.
+        if (currentChannelId != null) return
+        playChannel(channel, order, fullscreen = false)
     }
 
     // ---------------------------------------------------------------- picture in picture

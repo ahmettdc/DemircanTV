@@ -46,10 +46,11 @@ Tuşlar: güç, Ambilight, YouTube, Rakuten TV, Prime Video, Netflix, SOURCES, A
 
 Her madde bir sürüm.
 
-0. **Deneme sürümü**
-   - Ayarlar › Hakkında'ya **Tuş testi** ekranı: son tuşun adı, kodu, scanCode'u ve tekrarı; desteklenen görüntü modları; dosya seçici var mı.
-   - TV algılama (`UiModeManager` TELEVISION) ve gizli bir "TV arayüzünü zorla" ayarı.
-   - Oynatıcıya en temel tuşlar: OK kontrolleri gösterir, CH ± ve ▲▼ kanal değiştirir, ◀▶ sarar, Play/Pause/Stop çalışır.
+0. **Deneme sürümü** (yapıldı; kullanıcının tuş testi ekran görüntüsü bekleniyor)
+   - Ayarlar › Hakkında › **Tuş testi**: son 6 basış (ad, keyCode, scanCode, tekrar), basılan tuşların listesi, görüntü modları (✓ kullanılan), dosya seçici, TV algılandı mı. Tuşların hepsini tutar (sistemin ses/Home/güç tuşları hariç); Geri'ye 2 sn içinde ikinci basış çıkar. Sayfa TV'de kaydırılamadığı için tam sayfa açılır, küçük oynatıcı gizlenir.
+   - TV algılama `isTelevision()` (`ui/RemoteKeys.kt`). "TV arayüzünü zorla" yalnız tablette, Tuş testi sayfasında görünür (`force_tv_ui`). Şimdilik tek etkisi: tam ekranda hareket tanıtımı çıkmaz. Resim içinde resim yalnız gerçek TV'de kapalı.
+   - Tuşlar `MainActivity.dispatchKeyEvent` → `RemoteKeyDispatch` ile dinleyen ekrana gider (odak gerekmez). Alınan basışın bırakılışı da alınır, böylece Geri iki iş yapmaz.
+   - Oynatıcı (`RemoteKeys.player`): OK kontrolleri açar, açıkken oynat/duraklat. Canlıda CH ± ve ▲▼ kanal (▲ = CH+). Filmde ◀▶ ±10 sn (8 tekrardan sonra ±30 sn), FF/REW ±60 sn. PLAY/PAUSE/PLAY_PAUSE her yerde; STOP filmde kaldığı yeri saklayıp çıkar, canlıda duraklatır. Geri önce kontrolleri kapatır. Kanal çekmecesi, tanıtım ve hata kartı açıkken yön tuşları, OK ve Geri onlara kalır; kilitte hiçbir tuş çalışmaz.
 1. **TV iskeleti**
    - `androidx.tv:tv-material` (güncel sürümüne bakılacak): odakta büyüyen Surface/Card/Button ve NavigationDrawer.
    - Listeler düz Compose LazyColumn/LazyRow ile, `focusRestorer()` ve `focusGroup()` kullanılarak.

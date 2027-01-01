@@ -1,7 +1,7 @@
 package com.demircantv.app
 
 import com.demircantv.app.data.ReminderAlarms
-import android.app.UiModeManager
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.app.PictureInPictureParams
 import android.graphics.Rect
@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -28,8 +29,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
- * One APK for tablet and TV. Stage 1 draws the touch UI everywhere.
- * Stage 2 will check UiModeManager (UI_MODE_TYPE_TELEVISION) here and draw the remote-control UI instead.
+ * One APK for tablet and TV. The touch UI is drawn everywhere for now; the remote's keys work in the
+ * full-screen player (see [com.demircantv.app.ui.RemoteKeys]). Stage 2 draws a remote-control UI on a TV.
  */
 class MainActivity : ComponentActivity() {
 
@@ -38,9 +39,14 @@ class MainActivity : ComponentActivity() {
     private val dueReminders get() = (application as DemircanApp).container.dueReminders
 
     /** On a TV, Home leaves the app for good: the video does not go on as a small window. */
-    private val isTv: Boolean by lazy {
-        getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
-    }
+    private val isTv: Boolean get() = vm.isTvDevice
+
+    /**
+     * The remote's keys go first to the screen that listens (the player, the key test); the rest as usual.
+     * Activity.dispatchKeyEvent is public platform API; lint flags only androidx.core's own override of it.
+     */
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = vm.keys.dispatch(event) || super.dispatchKeyEvent(event)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()

@@ -61,7 +61,14 @@ class PhoneFormTest {
         val form = PhoneForm(onLogin = {})
         val url = form.start(InetAddress.getLoopbackAddress())!!
         form.close()
-        assertTrue(runCatching { call(url) }.isFailure)
+        // The listening socket is let go once the waiting accept returns: give it a moment.
+        val deadline = System.currentTimeMillis() + 3_000
+        var refused = false
+        while (!refused && System.currentTimeMillis() < deadline) {
+            refused = runCatching { call(url) }.isFailure
+            if (!refused) Thread.sleep(50)
+        }
+        assertTrue(refused, "still answering after close")
         assertNull(PhoneForm(onLogin = {}).start(null))
     }
 

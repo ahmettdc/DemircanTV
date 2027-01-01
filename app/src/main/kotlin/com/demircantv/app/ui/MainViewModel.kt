@@ -18,7 +18,11 @@ import com.demircantv.app.data.LibraryChoices
 import com.demircantv.app.data.LookPrefs
 import com.demircantv.app.data.PlayerPrefs
 import com.demircantv.app.data.Updater
-import com.demircantv.core.classify.GroupOverride
+import com.demircantv.core.library.CategoryEdits
+import com.demircantv.core.merge.SourceOrder
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import androidx.lifecycle.viewModelScope
 import com.demircantv.app.DemircanApp
 import com.demircantv.app.data.ImportState
@@ -62,7 +66,7 @@ enum class HomeTab { LIVE, MOVIES, SERIES, SETTINGS }
 /** The parts of Settings (screen 17), in the order of its side list. */
 enum class SettingsSection(val title: String, val subtitle: String) {
     LISTS("Listeler", "Liste adresi, yenileme"),
-    GROUPS("Gruplar", "Canlı, film, dizi türü ve gizleme"),
+    GROUPS("Kategoriler", "Kendi kategorilerin, gizleme"),
     PLAYER("Oynatıcı", "Devam, kaynak geçişi, kare hızı"),
     LOOK("Görünüm", "Kanal numaraları, liste yoğunluğu"),
     SYNC("Eşitleme", "TV ile · 2. aşama"),
@@ -118,9 +122,12 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         settings.playlist.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val favorites: StateFlow<Set<String>> =
         settings.favorites.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
-    /** Channel id → key of the source the user wants tried first (see [SourceKey]). */
-    val preferredSources: StateFlow<Map<String, String>> =
-        settings.preferredSources.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    /** Channel id → its sources' keys in the order the user set (see [SourceKey], [SourceOrder]). */
+    val sourceOrder: StateFlow<Map<String, List<String>>> =
+        settings.sourceOrder.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    /** The user's categories and hand-moved channels; null until read. Changed here first, then stored. */
+    private val edits = MutableStateFlow<CategoryEdits?>(null)
+    val categories: StateFlow<CategoryEdits?> = edits.asStateFlow()
     val choices: StateFlow<LibraryChoices> = settings.choices.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryChoices())
     val playerPrefs: StateFlow<PlayerPrefs> = settings.playerPrefs.stateIn(viewModelScope, SharingStarted.Eagerly, PlayerPrefs())
     val lookPrefs: StateFlow<LookPrefs> = settings.lookPrefs.stateIn(viewModelScope, SharingStarted.Eagerly, LookPrefs())
@@ -154,6 +161,13 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     init {
         viewModelScope.launch {
+            // Category edits go on the library at once, and are stored in the order they were made.
+            edits.filterNotNull().collect { repo.applyCategories(it) }
+        }
+        viewModelScope.launch {
+            edits.filterNotNull().drop(1).conflate().collect { settings.saveCategories(it) }
+        }
+        viewModelScope.launch {
             // The library is built with the group types chosen in Settings, and rebuilt when they change.
             repo.choices = settings.choices.first()
             settings.choices.collect { repo.applyChoices(it) }
@@ -175,6 +189,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         }
         viewModelScope.launch {
             repo.choices = settings.choices.first()
+            settings.categories.first().let { repo.applyCategories(it); edits.value = it }
             val config = settings.playlist.first()
             when {
                 config == null -> screen = Screen.Onboarding
@@ -283,19 +298,17 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     // ---------------------------------------------------------------- playback
 
     fun playChannel(channel: Channel, fullscreen: Boolean = false) {
-        playChannel(channel, preferredSources.value, fullscreen)
+        playChannel(channel, sourceOrder.value, fullscreen)
     }
 
-    private fun playChannel(channel: Channel, preferred: Map<String, String>, fullscreen: Boolean) {
+    private fun playChannel(channel: Channel, order: Map<String, List<String>>, fullscreen: Boolean) {
         saveProgress()
         forgetVod()
         playingVodId = null
         currentEpisode = null
         currentChannelId = channel.id
-        // The chosen source goes first; the rest keep the quality order.
-        val sources = preferred[channel.id]?.let { key -> channel.sources.sortedBy { if (SourceKey.of(it.url) == key) 0 else 1 } }
-            ?: channel.sources
-        player.play(channel.name, sources, live = true)
+        // The order set in Kaynaklar; without one, the quality order.
+        player.play(channel.name, SourceOrder.apply(channel.sources, order[channel.id]), live = true)
         viewModelScope.launch { settings.setLastChannel(channel.id) }
         if (fullscreen) openPlayer()
     }
@@ -372,25 +385,139 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         viewModelScope.launch(Dispatchers.IO) { dir.deleteRecursively() }
     }
 
-    var sourcePickerOpen by mutableStateOf(false)
+    // ---------------------------------------------------------------- sources (screen 19)
+
+    /** The channel whose Kaynaklar screen is open; null when closed. */
+    var sourcesFor by mutableStateOf<String?>(null)
         private set
 
+    /** Said on the Kaynaklar screen after a source was split off. */
+    var sourceNote by mutableStateOf<String?>(null)
+        private set
+
+    /** The playing channel's sources. */
     fun openSourcePicker() {
-        if (player.ui.value.sourceCount > 1) sourcePickerOpen = true
+        if (player.ui.value.sourceCount > 1) openSources(currentChannelId ?: return)
+    }
+
+    fun openSources(channelId: String) {
+        sourceNote = null
+        sourcesFor = channelId
     }
 
     fun closeSourcePicker() {
-        sourcePickerOpen = false
+        sourcesFor = null
+        sourceNote = null
     }
 
     /** Plays source [i] of the current channel now (see [PlayerController.switchTo]). */
     fun switchSource(i: Int) = player.switchTo(i)
 
-    /** Makes source [key] the first one tried on the current channel, or forgets that if it already is. */
-    fun togglePreferredSource(key: String) {
-        val channelId = currentChannelId ?: return
-        val next = if (preferredSources.value[channelId] == key) null else key
-        viewModelScope.launch { settings.setPreferredSource(channelId, next) }
+    /** [channel]'s sources in the order they are tried. */
+    fun orderedSources(channel: Channel): List<Source> = SourceOrder.apply(channel.sources, sourceOrder.value[channel.id])
+
+    /** Moves source [key] one place up in [channel]'s order, from now on. */
+    fun raiseSource(channel: Channel, key: String) {
+        val live = player.ui.value
+        // The playing channel: the player's list is the order on screen (changed at once, stored a moment later).
+        val now = if (channel.id == currentChannelId && live.isLive && live.sources.size == channel.sources.size) live.sources.map { it.key }
+        else orderedSources(channel).map { SourceKey.of(it.url) }
+        saveOrder(channel, SourceOrder.raise(now, key))
+    }
+
+    /** Plays [channel] from source [key] (chosen by hand, see [PlayerController.switchTo]). */
+    fun playSource(channel: Channel, key: String) {
+        playChannel(channel)
+        val i = player.ui.value.sources.indexOfFirst { it.key == key }
+        if (i > 0) player.switchTo(i)
+    }
+
+    /** What the Kaynaklar screen shows of a channel that is not playing. */
+    fun describeSources(channel: Channel): List<PlayerController.SourceItem> = PlayerController.itemsOf(orderedSources(channel))
+
+    /** Back to the quality order. */
+    fun resetSourceOrder(channel: Channel) = saveOrder(channel, null)
+
+    private fun saveOrder(channel: Channel, keys: List<String>?) {
+        if (channel.id == currentChannelId) player.reorder(keys ?: channel.sources.map { SourceKey.of(it.url) })
+        viewModelScope.launch { settings.setSourceOrder(channel.id, keys) }
+    }
+
+    /** "Ayrı kanal yap": the source becomes a channel of its own, now and after every refresh. */
+    fun splitSource(channel: Channel, source: Source) {
+        val key = SourceKey.of(source.url)
+        val name = channel.name + (source.quality.label.takeIf { it.isNotEmpty() }?.let { " $it" } ?: " (ayrı)")
+        sourceNote = "“$name” ayrı kanal oldu; liste yenilense de ayrı kalır. Geri katmak için o kanala basılı tut."
+        viewModelScope.launch { settings.setSplit(key, true) }
+    }
+
+    /** A split-off channel goes back into the channel it came from. */
+    fun unsplit(channel: Channel) {
+        val key = channel.sources.singleOrNull()?.let { SourceKey.of(it.url) } ?: return
+        viewModelScope.launch { settings.setSplit(key, false) }
+    }
+
+    fun unsplitAll() {
+        viewModelScope.launch { settings.clearSplits() }
+    }
+
+    // ---------------------------------------------------------------- channel options and categories
+
+    /** The channel whose options are open (long press on a channel); null when closed. */
+    var optionsFor by mutableStateOf<String?>(null)
+        private set
+
+    fun openChannelOptions(channelId: String) {
+        optionsFor = channelId
+    }
+
+    fun closeChannelOptions() {
+        optionsFor = null
+    }
+
+    /** Every category a live channel can be in: the user's first, then the list's live groups. */
+    fun categoryNames(lib: Library): List<String> {
+        val custom = edits.value?.custom.orEmpty()
+        return (custom + lib.channels.flatMap { edits.value?.listGroups(it) ?: it.groups }.distinct()).distinct()
+    }
+
+    /** The list's own group names (live, films, series, hidden too): a category of the user's must differ. */
+    private fun takenNames(): List<String> = library.value?.groups?.map { it.name }.orEmpty()
+
+    /** Makes a category of the user's own; false when the name is empty or already used. */
+    fun createCategory(name: String): Boolean = editCategories { it.create(name, takenNames()) }
+
+    fun renameCategory(old: String, new: String): Boolean {
+        val at = edits.value?.custom?.indexOf(old) ?: -1
+        val done = editCategories { it.rename(old, new, takenNames()) }
+        if (done && liveGroup == old) liveGroup = edits.value?.custom?.getOrNull(at)
+        return done
+    }
+
+    fun deleteCategory(name: String) {
+        editCategories { it.delete(name) }
+        if (liveGroup == name) liveGroup = null
+    }
+
+    fun moveCategory(name: String, delta: Int) {
+        editCategories { it.move(name, delta) }
+    }
+
+    /** Puts [channel] into [category] or takes it out (a group of the list or one of the user's). */
+    fun setCategory(channel: Channel, category: String, member: Boolean) {
+        editCategories { it.setMember(channel, category, member) }
+    }
+
+    /** Forgets the channels moved into or out of a group of the list by hand. */
+    fun resetCategory(group: String) {
+        editCategories { it.reset(group) }
+    }
+
+    private fun editCategories(change: (CategoryEdits) -> CategoryEdits?): Boolean {
+        val now = edits.value ?: return false
+        val next = change(now) ?: return false
+        edits.value = next
+        return true
     }
 
     fun playMovie(movie: Movie) {
@@ -573,8 +700,9 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** Full-screen video: fit (bars) or fill (cropped), switched by pinching. */
     var fillVideo by mutableStateOf(false)
 
-    fun setGroupType(group: String, type: GroupOverride?) {
-        viewModelScope.launch { settings.setGroupType(group, type) }
+    /** Hides a group of the list (live, films or series) everywhere, or shows it again. */
+    fun setGroupHidden(group: String, hidden: Boolean) {
+        viewModelScope.launch { settings.setGroupHidden(group, hidden) }
     }
 
     fun savePlayerPrefs(prefs: PlayerPrefs) {
@@ -635,7 +763,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     private suspend fun resumeLastChannel() {
         val id = settings.lastChannel.first() ?: return
         val channel = library.value?.channels?.firstOrNull { it.id == id } ?: return
-        playChannel(channel, settings.preferredSources.first(), fullscreen = false)
+        playChannel(channel, settings.sourceOrder.first(), fullscreen = false)
     }
 
     // ---------------------------------------------------------------- picture in picture

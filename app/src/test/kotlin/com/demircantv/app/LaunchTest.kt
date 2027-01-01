@@ -24,6 +24,14 @@ import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTextReplacement
+import com.demircantv.core.library.CategoryEdits
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.demircantv.app.ui.MainViewModel
@@ -108,7 +116,7 @@ class LaunchTest {
 
         waitFor("Ayarlar")
         compose.onNodeWithText("Ayarlar").performClick()
-        waitFor("Gruplar")
+        waitFor("Kategoriler")
         shot("17-ayarlar")
         compose.onNodeWithText("Oynatıcı").performClick()
         waitFor("Kaldığın yerden devam")
@@ -120,36 +128,70 @@ class LaunchTest {
     }
 
     @Test
-    fun aGroupsTypeCanBeCorrected() {
+    fun ownCategoriesAndHiddenGroups() {
         waitFor("Liste ekle")
         loadSample()
         val settings = (compose.activity.application as DemircanApp).container.settings
+        fun groupsOf(name: String) = vm.library.value!!.channels.first { it.name == name }.groups
         try {
+            // A long press on Show TV (in Ulusal): put it into a new category, "Formula 1".
+            channelRow("Show TV").performTouchInput { longClick() }
+            waitFor("Kategoriler")
+            compose.onNodeWithText("Kategoriler").performClick()
+            waitFor("“Show TV” hangi kategorilerde görünsün?")
+            compose.onNodeWithText("Yeni kategori").performTextInput("Formula 1")
+            compose.onNodeWithText("Ekle").performClick()
+            compose.waitUntil(10_000) { groupsOf("Show TV") == listOf("Ulusal", "Formula 1") }
+            shot("20-kategori-sec")
+            compose.onNodeWithText("Tamam").performClick()
+            compose.onNodeWithText("Kapat").performClick()
+
+            // Its chip lists Show TV only; Ulusal still has it too.
+            chip("Formula 1").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText("Habertürk") and isChannelRow()).fetchSemanticsNodes().isEmpty() }
+            val rows = compose.onAllNodes(isChannelRow()).fetchSemanticsNodes().map { it.config.getOrElseNullable(SemanticsProperties.Text) { null }?.joinToString("|") }
+            assertEquals(rows.toString(), 1, rows.size)
+            shot("20-kendi-kategori")
+
+            // Settings › Kategoriler: take TRT 1 out of Ulusal, then undo it.
             compose.onNodeWithText("Ayarlar").performClick()
-            compose.onNodeWithText("Gruplar").performClick()
-            waitFor("Haber · 2")
-            waitFor("Tahmin: adresteki /live/, /movie/ ya da /series/", substring = true)
-            shot("17-gruplar")
-            // Groups in list order: Ulusal, Haber, … — hide Haber.
-            compose.onAllNodesWithText("Gizle")[1].performClick()
+            compose.onNodeWithText("Kategoriler").performClick()
+            waitFor("Kendi kategorilerin")
+            waitFor("1 kanal")
+            shot("17-kategoriler")
+            compose.onAllNodesWithText("Kanallar")[1].performClick() // [0]: Formula 1, [1]: Ulusal
+            waitFor("Ulusal · kanallar")
+            compose.onNode(hasText("TRT 1") and hasAnyAncestor(isDialog())).performClick()
+            compose.waitUntil(10_000) { groupsOf("TRT 1").isEmpty() }
+            compose.onNodeWithText("Bitti").performClick()
+            waitFor("elle: 1 kanal çıkarıldı", substring = true)
+            compose.onNodeWithText("Listedeki haline dön").performClick()
+            compose.waitUntil(10_000) { groupsOf("TRT 1") == listOf("Ulusal") }
+
+            // Rename, then delete: the channel stays in its own group.
+            compose.onNodeWithText("Adını değiştir").performClick()
+            compose.onNode(hasText("Formula 1") and hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)).performTextReplacement("F1")
+            compose.onNodeWithText("Kaydet").performClick()
+            compose.waitUntil(10_000) { groupsOf("Show TV") == listOf("Ulusal", "F1") }
+            compose.onNodeWithText("Sil").performClick()
+            compose.onNode(hasText("Sil") and hasAnyAncestor(isDialog())).performClick()
+            compose.waitUntil(10_000) { groupsOf("Show TV") == listOf("Ulusal") && vm.categories.value!!.custom.isEmpty() }
+
+            // Hiding Haber takes its channels away; showing it brings them back.
+            compose.onNodeWithText("Haber").performClick()
             compose.waitUntil(10_000) { vm.library.value!!.channels.none { it.name == "NTV" } }
-            waitFor("Senin seçimin")
-            assertEquals(2, vm.library.value!!.channels.size) // TRT 1 and Show TV
-
-            // Films: Filmler | Dram becomes a live group.
-            compose.onAllNodesWithText("Canlı")[3].performClick()
-            compose.waitUntil(10_000) { vm.library.value!!.movies.size == 1 }
-
-            compose.onAllNodesWithText("Tahmine dön")[0].performClick()
-            compose.waitUntil(10_000) { vm.choices.value.groupTypes.size == 1 && compose.onAllNodesWithText("Tahmine dön").fetchSemanticsNodes().size == 1 }
-            compose.onAllNodesWithText("Tahmine dön")[0].performClick()
-            compose.waitUntil(10_000) { vm.library.value!!.channels.size == 4 && vm.library.value!!.movies.size == 2 }
+            compose.onNodeWithText("Haber").performClick()
+            compose.waitUntil(10_000) { vm.library.value!!.channels.size == 4 }
         } finally {
             // The settings store outlives the test: leave no choice behind for the next one.
+            compose.runOnUiThread {
+                vm.categories.value?.custom?.forEach(vm::deleteCategory)
+                vm.resetCategory("Ulusal")
+            }
             Thread {
                 runBlocking {
-                    settings.setGroupType("Haber", null)
-                    settings.setGroupType("Filmler | Dram", null)
+                    settings.setGroupHidden("Haber", false)
+                    withTimeoutOrNull(5_000) { settings.categories.first { it == CategoryEdits() } }
                 }
             }.apply { start(); join(10_000) }
         }
@@ -166,7 +208,7 @@ class LaunchTest {
 
         // The drawer: channels beside the picture.
         compose.onNodeWithContentDescription("Kanallar").performClick()
-        waitFor("Dokun: aç · yayın arkada sürer")
+        waitFor("Dokun: aç · basılı tut: seçenekler · yayın arkada sürer")
         shot("21-kanallar")
         compose.onNodeWithText("Habertürk").performClick()
         compose.waitForIdle()
@@ -207,7 +249,7 @@ class LaunchTest {
     }
 
     @Test
-    fun aMergedChannelsSourceCanBePickedAndPinned() {
+    fun aMergedChannelsSourcesCanBeOrderedAndSplit() {
         waitFor("Liste ekle")
         File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)
         runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(PlaylistConfig("Test", "http://example.invalid/list.m3u", SourceKind.URL, false)) }
@@ -223,20 +265,39 @@ class LaunchTest {
         waitFor("Kaynaklar")
         shot("19-kaynaklar")
 
-        // Pin the HD copy, then play it by hand.
-        compose.onAllNodesWithText("Önce bunu dene")[1].performClick()
+        // Move the HD copy up: it is tried first from now on, the FHD copy goes on playing.
         val hd = vm.player.ui.value.sources[1].key
-        compose.waitUntil(5_000) { vm.preferredSources.value[channel.id] == hd }
+        compose.onAllNodesWithContentDescription("Önceliği yükselt")[1].performClick()
+        compose.waitUntil(5_000) { vm.sourceOrder.value[channel.id]?.firstOrNull() == hd }
+        assertEquals(listOf("TR: TRT 1 HD", "TR: TRT 1 FHD"), vm.player.ui.value.sources.map { it.name })
+        assertEquals(1, vm.player.ui.value.sourceIndex)
+
+        // Play the HD copy by hand.
         compose.onNodeWithText("TR: TRT 1 HD").performClick()
         compose.waitForIdle()
-        assertEquals(1, vm.player.ui.value.sourceIndex)
+        assertEquals(0, vm.player.ui.value.sourceIndex)
         assertTrue(vm.player.ui.value.manual)
         assertTrue(compose.onAllNodesWithText("Kaynaklar").fetchSemanticsNodes().isEmpty())
 
-        // Next time the channel starts, the pinned copy goes first.
+        // Next time the channel starts, the HD copy goes first.
         compose.runOnUiThread { vm.playChannel(channel) }
         assertEquals(listOf("TR: TRT 1 HD", "TR: TRT 1 FHD"), vm.player.ui.value.sources.map { it.name })
         assertEquals(false, vm.player.ui.value.manual)
+
+        // "Ayrı kanal yap": the HD copy becomes a channel of its own, until it is put back.
+        compose.onNodeWithText("1/2 kaynak", substring = true).performClick()
+        waitFor("Kaynaklar")
+        compose.onAllNodesWithText("Ayrı kanal yap")[0].performClick()
+        waitFor("ayrı kanal oldu", substring = true)
+        compose.waitUntil(10_000) { vm.library.value!!.channels.any { it.name == "TRT 1 HD" } }
+        assertEquals(1, vm.library.value!!.channels.first { it.id == channel.id }.sources.size)
+        compose.onNodeWithText("Kapat").performClick()
+        val split = vm.library.value!!.channels.first { it.name == "TRT 1 HD" }
+        compose.runOnUiThread {
+            vm.unsplit(split)
+            vm.resetSourceOrder(vm.library.value!!.channels.first { it.id == channel.id })
+        }
+        compose.waitUntil(10_000) { vm.library.value!!.channels.first { it.id == channel.id }.sources.size == 2 && vm.sourceOrder.value[channel.id] == null }
     }
 
     @Test
@@ -403,6 +464,12 @@ class LaunchTest {
         compose.waitForIdle()
         shot("29-dikey-dizi")
     }
+
+    /** A channel row in a list (it has options on a long press). */
+    private fun isChannelRow() =
+        SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick) and SemanticsMatcher.keyNotDefined(SemanticsProperties.EditableText)
+
+    private fun channelRow(name: String) = compose.onNode(hasText(name) and isChannelRow())
 
     /** A filter chip (it says whether it is chosen), not a channel row that shows the same group name. */
     private fun chip(label: String) =

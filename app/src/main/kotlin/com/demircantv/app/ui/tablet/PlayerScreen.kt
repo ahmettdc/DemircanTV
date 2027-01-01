@@ -523,8 +523,10 @@ private fun ChannelDrawer(vm: MainViewModel, onClose: () -> Unit) {
     val library by vm.library.collectAsStateWithLifecycle()
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     val lib = library ?: return
+    val cats by vm.categories.collectAsStateWithLifecycle()
+    val custom = cats?.custom.orEmpty()
     var group by rememberSaveable { mutableStateOf(vm.liveGroup) }
-    val chips = remember(lib, favorites) { liveChips(lib, favorites) }
+    val chips = remember(lib, favorites, custom) { liveChips(lib, favorites, custom) }
     val channels = remember(lib, group, favorites) { lib.channels.filter { inLiveGroup(it, group, favorites) } }
     val numbers = remember(lib) { lib.channels.withIndex().associate { it.value.id to it.index + 1 } }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = channels.indexOfFirst { it.id == vm.currentChannelId }.coerceAtLeast(0))
@@ -559,11 +561,12 @@ private fun ChannelDrawer(vm: MainViewModel, onClose: () -> Unit) {
                         dense = true,
                         onPlay = { vm.playFromDrawer(ch, group, channels) },
                         onFavorite = null,
+                        onLongPress = { vm.openChannelOptions(ch.id) },
                     )
                 }
-                if (channels.isEmpty()) item { EmptyNote(if (group == MainViewModel.FAVORITES_GROUP) "Henüz favori yok." else "Bu grupta kanal yok.") }
+                if (channels.isEmpty()) item { EmptyNote(if (group == MainViewModel.FAVORITES_GROUP) "Henüz favori yok." else "Bu kategoride kanal yok.") }
             }
-            Text("Dokun: aç · yayın arkada sürer", color = Dtv.Muted, fontSize = 13.sp)
+            Text("Dokun: aç · basılı tut: seçenekler · yayın arkada sürer", color = Dtv.Muted, fontSize = 13.sp)
         }
     }
 }

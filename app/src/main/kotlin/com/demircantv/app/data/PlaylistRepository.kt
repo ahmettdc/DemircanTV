@@ -10,6 +10,7 @@ import android.net.Uri
 import androidx.core.net.toUri
 import com.demircantv.core.library.BuildStep
 import com.demircantv.core.library.ImportStats
+import com.demircantv.core.library.CategoryEdits
 import com.demircantv.core.library.Library
 import com.demircantv.core.library.LibraryBuilder
 import com.demircantv.core.m3u.M3uParser
@@ -60,7 +61,28 @@ class PlaylistRepository(
     private val userAgent: String,
 ) {
     private val _library = MutableStateFlow<Library?>(null)
+    /** The list as built, with the user's category edits on its channels (see [categories]). */
     val library: StateFlow<Library?> = _library.asStateFlow()
+    /** The list as built, before the category edits. */
+    @Volatile private var base: Library? = null
+
+    /** Categories made by the user and channels moved by hand: put on every library shown, no rebuild needed. */
+    @Volatile var categories: CategoryEdits = CategoryEdits()
+        private set
+
+    @Synchronized
+    private fun publish(lib: Library) {
+        base = lib
+        _library.value = lib.copy(channels = categories.apply(lib.channels))
+    }
+
+    /** Uses new category edits on the library on screen at once. */
+    @Synchronized
+    fun applyCategories(new: CategoryEdits) {
+        if (new == categories) return
+        categories = new
+        base?.let(::publish)
+    }
 
     private val _importState = MutableStateFlow<ImportState>(ImportState.Idle)
     val importState: StateFlow<ImportState> = _importState.asStateFlow()
@@ -114,11 +136,11 @@ class PlaylistRepository(
             val xtream = config.xtream
             if (xtream != null) {
                 if (!File(xtreamDir, LIVE_STREAMS).isFile) return@withLock false
-                return@withLock runCatching { _library.value = buildXtreamLibrary(xtream, xtreamDir, report = false) }
+                return@withLock runCatching { publish(buildXtreamLibrary(xtream, xtreamDir, report = false)) }
                     .onSuccess { shown = config }.isSuccess
             }
             if (!cacheFile.isFile || cacheFile.length() == 0L) return@withLock false
-            runCatching { _library.value = buildLibrary(cacheFile, report = false) }.onSuccess { shown = config }.isSuccess
+            runCatching { publish(buildLibrary(cacheFile, report = false)) }.onSuccess { shown = config }.isSuccess
         }
     }
 
@@ -136,7 +158,7 @@ class PlaylistRepository(
                 val xtream = config.xtream
                 val built = if (xtream != null) buildXtreamLibrary(xtream, xtreamDir, report = false) else buildLibrary(cacheFile, report = false)
                 val opened = _library.value?.series?.filter { it.episodes.isNotEmpty() && it.xtreamId != null }?.associateBy { it.id }.orEmpty()
-                _library.value = if (opened.isEmpty()) built else built.copy(series = built.series.map { s -> opened[s.id]?.let { s.copy(episodes = it.episodes) } ?: s })
+                publish(if (opened.isEmpty()) built else built.copy(series = built.series.map { s -> opened[s.id]?.let { s.copy(episodes = it.episodes) } ?: s }))
             }
         }
     }
@@ -172,7 +194,7 @@ class PlaylistRepository(
             config.kind == SourceKind.XTREAM -> throw IOException("Kayıtlı Xtream girişi okunamadı. Listeyi yeniden ekle.")
             else -> refreshM3u(config, gen)
         }
-        _library.value = library
+        publish(library)
         shown = config
         _importState.value = ImportState.Done(library.stats)
         true
@@ -292,8 +314,8 @@ class PlaylistRepository(
         val remoteId = current?.xtreamId ?: return@withContext Result.failure(IOException("Dizi bulunamadı."))
         try {
             val episodes = XtreamParser.episodes(api.text(account.action("get_series_info", "series_id" to remoteId)), account)
-            _library.update { lib ->
-                lib?.copy(series = lib.series.map { if (it.id == seriesId) it.copy(episodes = episodes) else it })
+            synchronized(this@PlaylistRepository) {
+                base?.let { lib -> publish(lib.copy(series = lib.series.map { if (it.id == seriesId) it.copy(episodes = episodes) else it })) }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

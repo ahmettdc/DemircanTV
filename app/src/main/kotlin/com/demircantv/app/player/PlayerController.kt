@@ -37,6 +37,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.demircantv.app.data.AccessBlockedException
 import com.demircantv.core.merge.Source
+import com.demircantv.core.merge.SourceOrder
 import com.demircantv.core.util.CookieChallenge
 import com.demircantv.core.util.StreamSniffer
 import com.demircantv.core.util.StreamSniffer.Kind
@@ -307,6 +308,23 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
             resumedFromMs = positionMs.takeIf { it > 0 },
         )
         startSource(0)
+    }
+
+    /**
+     * Puts the channel's sources in the order of [keys] ([SourceKey]s; others after them). The
+     * one playing goes on playing: only the order of what is tried next changes.
+     */
+    fun reorder(keys: List<String>) {
+        if (sources.size < 2) return
+        val ordered = SourceOrder.apply(sources, keys)
+        if (ordered == sources) return
+        val newIndex = sources.indices.associateWith { old -> ordered.indexOf(sources[old]) }
+        sources = ordered
+        index = newIndex.getValue(index)
+        val stillFailed = failed.map { newIndex.getValue(it) }
+        failed.clear()
+        failed += stillFailed
+        _ui.update { it.copy(sourceIndex = index, sourceLabel = labelOf(index), sources = items()) }
     }
 
     fun retry() {
@@ -908,17 +926,9 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         }
     }
 
-    private fun labelOf(i: Int): String = sources[i].label.ifEmpty { "Kaynak ${i + 1}" }
+    private fun labelOf(i: Int): String = labelOf(sources, i)
 
-    private fun items(): List<SourceItem> = sources.mapIndexed { i, s ->
-        SourceItem(
-            label = labelOf(i),
-            name = XtreamUrls.mask(s.originalName, s.url),
-            host = s.url.toHttpUrlOrNull()?.host.orEmpty(),
-            key = SourceKey.of(s.url),
-            failed = i in failed,
-        )
-    }
+    private fun items(): List<SourceItem> = itemsOf(sources, failed)
 
     private fun blocked(e: Throwable): AccessBlockedException? {
         var cause: Throwable? = e
@@ -948,25 +958,38 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         }
     }
 
-    private companion object {
-        val TURKISH: Locale = Locale.forLanguageTag("tr")
-        const val STALL_MS = 25_000L
+    companion object {
+        private val TURKISH: Locale = Locale.forLanguageTag("tr")
+        private const val STALL_MS = 25_000L
         /** A film's first start from a big file (or from the middle of one) may take longer. */
-        const val VOD_STALL_MS = 45_000L
-        const val ATTEMPT_GAP_MS = 3_000L
-        const val RETRY_GAP_MS = 3_000L
+        private const val VOD_STALL_MS = 45_000L
+        private const val ATTEMPT_GAP_MS = 3_000L
+        private const val RETRY_GAP_MS = 3_000L
         /** Broadcast streams often lack IDR frames and access unit delimiters: without these, Media3 waits forever. */
-        const val TS_FLAGS = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+        private const val TS_FLAGS = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
             DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
-        const val MIN_REAL_PLAY_MS = 20_000L
-        const val RECONNECT_RESET_MS = 120_000L
-        const val MAX_RECONNECTS = 5
-        val DRM_ERRORS = 6000..6999
-        val UNREADABLE = setOf(
+        private const val MIN_REAL_PLAY_MS = 20_000L
+        private const val RECONNECT_RESET_MS = 120_000L
+        private const val MAX_RECONNECTS = 5
+        private val DRM_ERRORS = 6000..6999
+        private val UNREADABLE = setOf(
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
         )
+
+        private fun labelOf(sources: List<Source>, i: Int): String = sources[i].label.ifEmpty { "Kaynak ${i + 1}" }
+
+        /** [sources] as the Kaynaklar screen lists them: no login in the name, the server without the address. */
+        fun itemsOf(sources: List<Source>, failed: Set<Int> = emptySet()): List<SourceItem> = sources.mapIndexed { i, s ->
+            SourceItem(
+                label = labelOf(sources, i),
+                name = XtreamUrls.mask(s.originalName, s.url),
+                host = s.url.toHttpUrlOrNull()?.host.orEmpty(),
+                key = SourceKey.of(s.url),
+                failed = i in failed,
+            )
+        }
     }
 }

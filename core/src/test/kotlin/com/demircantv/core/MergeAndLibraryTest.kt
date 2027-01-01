@@ -68,6 +68,11 @@ class MergeAndLibraryTest {
         )
         assertEquals(2, channels.size)
         assertEquals(2, channels.map { it.id }.toSet().size)
+        // Its id does not depend on where it sits in the list, and its name tells the two apart.
+        val split = channels.single { it.id.startsWith(SourceMerger.SPLIT_PREFIX) }
+        assertEquals(SourceMerger.SPLIT_PREFIX + SourceKey.of("http://h/b.ts"), split.id)
+        assertEquals("Spor Arena SD", split.name)
+        assertEquals("Spor Arena", channels.single { it !== split }.name)
     }
 
     @Test

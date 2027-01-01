@@ -67,11 +67,7 @@ import com.demircantv.app.data.XtreamInfo
 import com.demircantv.app.ui.MainViewModel
 import com.demircantv.app.ui.SettingsSection
 import com.demircantv.app.ui.theme.Dtv
-import com.demircantv.core.classify.ContentType
-import com.demircantv.core.classify.GroupOverride
-import com.demircantv.core.classify.Reason
 import com.demircantv.core.library.Library
-import com.demircantv.core.util.Search
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -139,7 +135,7 @@ private fun SectionList(vm: MainViewModel, selected: SettingsSection?, modifier:
 @Composable
 private fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, back: (() -> Unit)?, modifier: Modifier) {
     if (section == SettingsSection.GROUPS) {
-        GroupsSection(vm, lib, back, modifier)
+        CategoriesSection(vm, lib, back, modifier)
         return
     }
     Column(
@@ -167,7 +163,7 @@ private fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, b
 }
 
 @Composable
-private fun SectionTitle(title: String, back: (() -> Unit)?) {
+internal fun SectionTitle(title: String, back: (() -> Unit)?) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (back != null) {
             Text(
@@ -220,77 +216,20 @@ private fun ListsSection(vm: MainViewModel, lib: Library) {
         Card {
             SwitchRow(
                 "Her açılışta güncelle",
-                "Liste her açılışta yeniden indirilir. Grup türü seçimlerin korunur.",
+                "Liste her açılışta yeniden indirilir. Kategorilerin ve gizlediğin gruplar korunur.",
                 config.refreshOnStart,
             ) { vm.setRefreshOnStart(it) }
         }
     }
-}
-
-// ---------------------------------------------------------------- groups
-
-/** Screen 17 › Gruplar: the guessed type of every group, and the user's correction. */
-@Composable
-private fun GroupsSection(vm: MainViewModel, lib: Library, back: (() -> Unit)?, modifier: Modifier) {
     val choices by vm.choices.collectAsStateWithLifecycle()
-    var query by rememberSaveable { mutableStateOf("") }
-    val shown = remember(lib.groups, query) {
-        val words = Search.words(query)
-        if (words.isEmpty()) lib.groups else lib.groups.filter { Search.matches(words, Search.text(listOf(it.name))) }
-    }
-    LazyColumn(
-        modifier,
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 20.dp + LocalBottomInset.current),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item(key = "\u0000head") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionTitle("Gruplar", back)
-                Text(
-                    "Türü uygulama tahmin eder; yanlışsa buradan düzelt. Gizlenen grup listelerde çıkmaz. Seçimin liste yenilense de korunur.",
-                    color = Dtv.Muted,
-                    fontSize = 15.sp,
-                )
-                if (lib.groups.size > 8) SearchField(query, { query = it }, "Grup ara", Modifier.fillMaxWidth())
-            }
+    if (choices.splitKeys.isNotEmpty()) {
+        Card {
+            Text("Ayrı kanal yapılan kaynaklar: ${choices.splitKeys.size}", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("Kaynaklar ekranında ayırdığın kaynaklar kendi kanallarında duruyor. Tek tek geri katmak için o kanala basılı tut.", color = Dtv.Muted, fontSize = 14.sp)
+            OutlinedButton(onClick = vm::unsplitAll) { Text("Hepsini kanallarına geri kat") }
         }
-        items(shown, key = { it.name }) { g ->
-            val chosen = choices.groupTypes[g.name]
-            val current = chosen ?: when (g.type) {
-                ContentType.LIVE -> GroupOverride.LIVE
-                ContentType.MOVIE -> GroupOverride.MOVIE
-                ContentType.SERIES -> GroupOverride.SERIES
-                null -> GroupOverride.HIDDEN
-            }
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Dtv.Panel).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("${g.name} · ${g.entryCount}", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            if (chosen != null) "Senin seçimin" else "Tahmin: ${reasonText(g.reason)}",
-                            color = if (chosen != null) Dtv.AccentText else Dtv.Muted,
-                            fontSize = 14.sp,
-                        )
-                    }
-                    if (chosen != null) {
-                        TextButton(onClick = { vm.setGroupType(g.name, null) }) { Text("Tahmine dön", color = Dtv.Accent) }
-                    }
-                }
-                Segmented(
-                    labels = listOf("Canlı", "Film", "Dizi", "Gizle"),
-                    selected = GROUP_CHOICES.indexOf(current),
-                    modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-                ) { i -> vm.setGroupType(g.name, GROUP_CHOICES[i]) }
-            }
-        }
-        if (shown.isEmpty()) item(key = "\u0000empty") { EmptyNote(if (lib.groups.isEmpty()) "Listede grup yok." else "Bu adla grup yok.") }
     }
 }
-
-private val GROUP_CHOICES = listOf(GroupOverride.LIVE, GroupOverride.MOVIE, GroupOverride.SERIES, GroupOverride.HIDDEN)
 
 // ---------------------------------------------------------------- player and look
 
@@ -471,7 +410,7 @@ private fun UpdateCard(badge: String, title: String, content: @Composable Column
 // ---------------------------------------------------------------- pieces
 
 @Composable
-private fun Card(content: @Composable ColumnScope.() -> Unit) {
+internal fun Card(content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.fillMaxWidth().widthIn(max = 860.dp).clip(RoundedCornerShape(16.dp)).background(Dtv.Panel).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -479,13 +418,13 @@ private fun Card(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Divider() {
+internal fun Divider() {
     Box(Modifier.fillMaxWidth().height(1.dp).background(Dtv.Line))
 }
 
 /** A title, a line on what it does, and a switch; the whole row toggles it. */
 @Composable
-private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -510,16 +449,6 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChang
 private fun sizeText(bytes: Long): String = String.format(Locale.forLanguageTag("tr"), "%.1f MB", bytes / 1048576.0)
 
 private fun hostOf(url: String): String = url.substringAfter("://", url).substringBefore('/').substringAfter('@')
-
-private fun reasonText(reason: Reason): String = when (reason) {
-    Reason.USER -> "senin seçimin"
-    Reason.TAG -> "listedeki tür etiketi"
-    Reason.URL_PATH -> "adresteki /live/, /movie/ ya da /series/"
-    Reason.EPISODE_NAME -> "adlarda S01E01 kalıbı"
-    Reason.EXTENSION -> "dosya uzantısı"
-    Reason.GROUP_VOTE -> "grubun çoğunluğu"
-    Reason.DEFAULT -> "ipucu yok, canlı sayıldı"
-}
 
 private fun accountText(info: XtreamInfo): String = buildList {
     add(if (info.trial) "Deneme hesabı" else "Hesap etkin")

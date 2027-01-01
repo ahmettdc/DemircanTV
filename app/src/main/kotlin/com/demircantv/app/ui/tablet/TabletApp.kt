@@ -60,6 +60,7 @@ fun TabletApp(vm: MainViewModel) {
         }
     }
     TestDialog(vm)
+    ChannelOptions(vm)
     SourcePicker(vm)
     TracksDialog(vm)
 }

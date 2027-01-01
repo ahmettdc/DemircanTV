@@ -9,6 +9,7 @@ import com.demircantv.app.data.XtreamInfo
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -73,14 +74,19 @@ import com.demircantv.core.merge.Channel
 
 private const val FAVORITES = MainViewModel.FAVORITES_GROUP
 
-/** The live list's chips: all, favourites, then every group (a merged channel counts in each of its groups). */
-internal fun liveChips(lib: Library, favorites: Set<String>): List<ChipItem> {
+/**
+ * The live list's chips: all, favourites, the user's own categories (empty ones too), then every
+ * group of the list (a merged channel counts in each of its groups).
+ */
+internal fun liveChips(lib: Library, favorites: Set<String>, custom: List<String> = emptyList()): List<ChipItem> {
     val groups = lib.channels.flatMap { it.groups }.groupingBy { it }.eachCount()
-    val short = shortNames(groups.keys)
+    val listGroups = groups.keys.filterNot { it in custom }
+    val short = shortNames(listGroups)
     return listOf(
         ChipItem(null, "Tümü", lib.channels.size),
         ChipItem(FAVORITES, "Favoriler", lib.channels.count { it.id in favorites }),
-    ) + groups.map { (name, count) -> ChipItem(name, short[name] ?: name, count) }
+    ) + custom.map { ChipItem(it, it, groups[it] ?: 0) } +
+        listGroups.map { name -> ChipItem(name, short[name] ?: name, groups.getValue(name)) }
 }
 
 internal fun inLiveGroup(channel: Channel, group: String?, favorites: Set<String>): Boolean = when (group) {
@@ -150,11 +156,13 @@ private fun HomeRail(tab: HomeTab, updateReady: Boolean, onSelect: (HomeTab) -> 
 private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     val look by vm.lookPrefs.collectAsStateWithLifecycle()
+    val cats by vm.categories.collectAsStateWithLifecycle()
+    val custom = cats?.custom.orEmpty()
     var query by rememberSaveable { mutableStateOf("") }
     val group = vm.liveGroup
 
     val numbers = remember(lib) { lib.channels.withIndex().associate { it.value.id to it.index + 1 } }
-    val chips = remember(lib, favorites) { liveChips(lib, favorites) }
+    val chips = remember(lib, favorites, custom) { liveChips(lib, favorites, custom) }
     val shown = rememberShown(lib, query, group, favorites, typing = query.isNotEmpty()) {
         filterItems(
             lib.channels,
@@ -184,6 +192,7 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
                         dense = look.dense,
                         onPlay = { vm.playChannel(ch) },
                         onFavorite = { vm.toggleFavorite(ch.id) },
+                        onLongPress = { vm.openChannelOptions(ch.id) },
                     )
                 }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -199,6 +208,7 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
                                     query.isNotBlank() -> "“${query.trim()}” için kanal bulunamadı."
                                     group == FAVORITES -> "Henüz favori yok. Bir kanalın yanındaki yıldıza dokun."
                                     lib.channels.isEmpty() -> "Bu listede canlı kanal yok."
+                                    group in custom -> "Bu kategoride henüz kanal yok. Bir kanala basılı tut, “Kategoriler”den ekle."
                                     else -> "Bu grupta kanal yok."
                                 },
                             )
@@ -232,6 +242,8 @@ internal fun ChannelRow(
     onPlay: () -> Unit,
     /** Null: no star (the full-screen channel drawer). */
     onFavorite: (() -> Unit)?,
+    /** A long press: the channel's options (categories, sources). */
+    onLongPress: (() -> Unit)? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -241,7 +253,7 @@ internal fun ChannelRow(
             .clip(RoundedCornerShape(12.dp))
             .background(if (playing) Dtv.AccentSoft else Dtv.Panel)
             .drawBehind { if (playing) drawRect(Dtv.Accent, Offset.Zero, Size(4.dp.toPx(), size.height)) }
-            .clickable(onClick = onPlay)
+            .combinedClickable(onClick = onPlay, onLongClick = onLongPress, onLongClickLabel = if (onLongPress != null) "Kanal seçenekleri" else null)
             .padding(start = 12.dp, end = if (onFavorite == null) 12.dp else 0.dp),
     ) {
         // Four-digit numbers still fit at a large font size.
@@ -338,7 +350,7 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boole
         }
         if (!compact) {
             Spacer(Modifier.weight(1f, fill = false))
-            Text("Dokun: oynat · yıldız: favori · görüntüye dokun: tam ekran", color = Dtv.Muted, fontSize = 14.sp)
+            Text("Dokun: oynat · basılı tut: kategori ve kaynaklar · görüntüye dokun: tam ekran", color = Dtv.Muted, fontSize = 14.sp)
         }
     }
 }

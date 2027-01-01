@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.demircantv.core.classify.GroupOverride
+import com.demircantv.core.library.CategoryEdits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -41,8 +42,9 @@ data class PlaylistConfig(
     val xtream: XtreamAccount? get() = if (kind == SourceKind.XTREAM) XtreamAccount.fromApiUrl(source) else null
 }
 
-/** What the user changed about how the list is read: group types and hidden groups, split sources. */
+/** What the user changed about how the list is read: hidden groups, split sources. */
 data class LibraryChoices(
+    /** Only [GroupOverride.HIDDEN]: whether a group is live, films or series is the app's guess. */
     val groupTypes: Map<String, GroupOverride> = emptyMap(),
     /** [com.demircantv.core.util.SourceKey]s of sources that are channels of their own. */
     val splitKeys: Set<String> = emptySet(),
@@ -79,8 +81,14 @@ class SettingsStore(private val context: Context) {
         val refreshOnStart = booleanPreferencesKey("refresh_on_start")
         val favorites = stringSetPreferencesKey("favorites")
         val lastChannel = stringPreferencesKey("last_channel")
-        /** "channelId<TAB>SourceKey": the source to try first on that channel. No addresses are stored. */
-        val preferredSources = stringSetPreferencesKey("preferred_sources")
+        /** "channelId<TAB>key,key,…": the order to try the channel's sources in, by SourceKey. No addresses are stored. */
+        val sourceOrder = stringSetPreferencesKey("preferred_sources")
+        /** The user's own categories, one per line, in order. */
+        val customCategories = stringPreferencesKey("custom_categories")
+        /** "channelId<TAB>category": put into that category by hand. */
+        val categoryAdded = stringSetPreferencesKey("category_added")
+        /** "channelId<TAB>group": taken out of that group of the list. */
+        val categoryRemoved = stringSetPreferencesKey("category_removed")
         /** "id<TAB>position<TAB>length<TAB>saved at", in milliseconds. */
         val watchProgress = stringSetPreferencesKey("watch_progress")
         /** "TYPE<TAB>group name", TYPE a [GroupOverride]. */
@@ -101,18 +109,52 @@ class SettingsStore(private val context: Context) {
             groupTypes = p[Keys.groupTypes].orEmpty().mapNotNull { line ->
                 val tab = line.indexOf('\t')
                 if (tab <= 0) return@mapNotNull null
-                val type = GroupOverride.entries.firstOrNull { it.name == line.substring(0, tab) } ?: return@mapNotNull null
-                line.substring(tab + 1) to type
+                // 0.1.20 could also set a group's type; that choice is no longer offered, nor used.
+                if (line.substring(0, tab) != GroupOverride.HIDDEN.name) return@mapNotNull null
+                line.substring(tab + 1) to GroupOverride.HIDDEN
             }.toMap(),
             splitKeys = p[Keys.splitSources].orEmpty(),
         )
     }.distinctUntilChanged()
 
-    /** [type] null goes back to the app's guess. */
-    suspend fun setGroupType(group: String, type: GroupOverride?) {
+    /** Hides a group of the list everywhere, or shows it again. */
+    suspend fun setGroupHidden(group: String, hidden: Boolean) {
         context.dataStore.edit { p ->
             val kept = p[Keys.groupTypes].orEmpty().filterNot { it.substringAfter('\t') == group }
-            p[Keys.groupTypes] = if (type == null) kept.toSet() else (kept + "${type.name}\t$group").toSet()
+            p[Keys.groupTypes] = if (hidden) (kept + "${GroupOverride.HIDDEN.name}\t$group").toSet() else kept.toSet()
+        }
+    }
+
+    /** A split-off source (by SourceKey) is a channel of its own, or goes back to its channel. */
+    suspend fun setSplit(key: String, split: Boolean) {
+        context.dataStore.edit { p ->
+            val now = p[Keys.splitSources].orEmpty()
+            p[Keys.splitSources] = if (split) now + key else now - key
+        }
+    }
+
+    suspend fun clearSplits() {
+        context.dataStore.edit { it.remove(Keys.splitSources) }
+    }
+
+    val categories: Flow<CategoryEdits> = context.dataStore.data.map { p ->
+        fun pairs(lines: Set<String>?): Map<String, Set<String>> = lines.orEmpty().mapNotNull { line ->
+            val tab = line.lastIndexOf('\t')
+            if (tab <= 0 || tab == line.length - 1) null else line.substring(0, tab) to line.substring(tab + 1)
+        }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
+        CategoryEdits(
+            custom = p[Keys.customCategories].orEmpty().split('\n').filter { it.isNotBlank() },
+            added = pairs(p[Keys.categoryAdded]),
+            removed = pairs(p[Keys.categoryRemoved]),
+        )
+    }.distinctUntilChanged()
+
+    suspend fun saveCategories(edits: CategoryEdits) {
+        fun lines(map: Map<String, Set<String>>) = map.flatMap { (id, set) -> set.map { "$id\t$it" } }.toSet()
+        context.dataStore.edit {
+            it[Keys.customCategories] = edits.custom.joinToString("\n")
+            it[Keys.categoryAdded] = lines(edits.added)
+            it[Keys.categoryRemoved] = lines(edits.removed)
         }
     }
 
@@ -198,19 +240,22 @@ class SettingsStore(private val context: Context) {
 
     val lastChannel: Flow<String?> = context.dataStore.data.map { it[Keys.lastChannel] }
 
-    /** Channel id → [com.demircantv.core.util.SourceKey] of the source to try first. */
-    val preferredSources: Flow<Map<String, String>> = context.dataStore.data.map { p ->
-        p[Keys.preferredSources].orEmpty().mapNotNull { line ->
+    /**
+     * Channel id → [com.demircantv.core.util.SourceKey]s in the order to try them (see
+     * [com.demircantv.core.merge.SourceOrder]). Before 0.1.21 only the first was stored.
+     */
+    val sourceOrder: Flow<Map<String, List<String>>> = context.dataStore.data.map { p ->
+        p[Keys.sourceOrder].orEmpty().mapNotNull { line ->
             val tab = line.lastIndexOf('\t')
-            if (tab <= 0) null else line.substring(0, tab) to line.substring(tab + 1)
+            if (tab <= 0) null else line.substring(0, tab) to line.substring(tab + 1).split(',').filter { it.isNotEmpty() }
         }.toMap()
-    }
+    }.distinctUntilChanged()
 
-    /** [sourceKey] null forgets the choice, so the quality order applies again. */
-    suspend fun setPreferredSource(channelId: String, sourceKey: String?) {
+    /** [keys] null forgets the order, so the quality order applies again. */
+    suspend fun setSourceOrder(channelId: String, keys: List<String>?) {
         context.dataStore.edit {
-            val kept = it[Keys.preferredSources].orEmpty().filterNot { line -> line.substringBeforeLast('\t') == channelId }
-            it[Keys.preferredSources] = if (sourceKey == null) kept.toSet() else (kept + "$channelId\t$sourceKey").toSet()
+            val kept = it[Keys.sourceOrder].orEmpty().filterNot { line -> line.substringBeforeLast('\t') == channelId }
+            it[Keys.sourceOrder] = if (keys.isNullOrEmpty()) kept.toSet() else (kept + "$channelId\t${keys.joinToString(",")}").toSet()
         }
     }
 

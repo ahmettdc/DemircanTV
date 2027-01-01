@@ -95,13 +95,16 @@ object SourceMerger {
                 .distinctBy { it.url }
                 .map { Source(it.url, ChannelNames.quality(it.title), it.title, it.userAgent, it.referrer) }
                 .sortedByDescending { it.quality.rank } // stable: list order inside one quality
-            val baseId = "ch:" + (idKey(first) ?: nameKeys[idx.first()].ifEmpty { first.url })
+            val split = splitKeys.isNotEmpty() && idx.size == 1 && SourceKey.of(first.url) in splitKeys
+            // A split-off source keeps its own id wherever it sits in the list, and says what it is.
+            val baseId = if (split) "$SPLIT_PREFIX${SourceKey.of(first.url)}" else "ch:" + (idKey(first) ?: nameKeys[idx.first()].ifEmpty { first.url })
             var id = baseId
             var n = 2
             while (!usedIds.add(id)) id = "$baseId#${n++}"
+            val name = ChannelNames.displayName(first.title)
             Channel(
                 id = id,
-                name = ChannelNames.displayName(first.title),
+                name = if (split) "$name ${sources.first().quality.label.ifEmpty { "(ayrı)" }}" else name,
                 group = ContentClassifier.groupOf(first),
                 logo = idx.firstNotNullOfOrNull { entries[it].logo },
                 tvgId = idx.firstNotNullOfOrNull { entries[it].tvgId },
@@ -110,6 +113,9 @@ object SourceMerger {
             )
         }
     }
+
+    /** Start of the id of a channel made from a split-off source. */
+    const val SPLIT_PREFIX = "ch:split:"
 
     private fun idKey(e: M3uEntry): String? {
         val id = e.tvgId?.lowercase() ?: return null

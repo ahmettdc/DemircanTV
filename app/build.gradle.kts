@@ -98,6 +98,7 @@ dependencies {
     implementation(libs.media3.exoplayer.dash)
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.ui)
+    implementation(libs.media3.session)
     implementation(libs.nextlib.media3ext)
 
     implementation(libs.okhttp)

@@ -1,13 +1,19 @@
 package com.demircantv.app.player
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import androidx.annotation.OptIn
 import android.os.SystemClock
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
@@ -40,7 +46,11 @@ import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.session.MediaSession
+import com.demircantv.app.MainActivity
 import com.demircantv.app.data.AccessBlockedException
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.demircantv.core.merge.Source
 import com.demircantv.core.merge.SourceOrder
 import com.demircantv.core.util.CookieChallenge
@@ -64,6 +74,7 @@ import okhttp3.OkHttpClient
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -116,8 +127,15 @@ class PlayerController(
         val ended: Boolean = false,
         /** Films and series: playback speed (1 = normal). */
         val speed: Float = 1f,
+        /** Playing or about to (still loading): the play / pause buttons follow this, not [playing]. */
+        val playWhenReady: Boolean = false,
+        /** False when the film or archive cannot seek: a jump would start it again from its beginning. */
+        val seekable: Boolean = true,
     ) {
         val active: Boolean get() = sourceCount > 0
+
+        /** The play / pause button shows "pause": playing, or loading to play. */
+        val showsPause: Boolean get() = playWhenReady && error == null && !ended
     }
 
     /** An audio or subtitle track of what is playing, for the "Ses ve altyazı" dialog. */
@@ -178,13 +196,52 @@ class PlayerController(
         trackSelectionParameters = trackSelectionParameters.buildUpon().setPreferredAudioLanguages("tr").build()
     }
 
+    /**
+     * Lets Bluetooth and headset buttons, the picture-in-picture window and the system's media
+     * controls play and pause. Other apps cannot put their own addresses into the player.
+     */
+    private val session: MediaSession = MediaSession.Builder(appContext, player)
+        .setId("player-${SESSION_IDS.incrementAndGet()}")
+        .setSessionActivity(
+            PendingIntent.getActivity(
+                appContext,
+                0,
+                Intent(appContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            ),
+        )
+        .setCallback(
+            object : MediaSession.Callback {
+                override fun onConnectAsync(session: MediaSession, controller: MediaSession.ControllerInfo): ListenableFuture<MediaSession.ConnectionResult> {
+                    val commands = (if (controller.isTrusted) MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS else MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_PLAYER_COMMANDS)
+                        .buildUpon()
+                        .removeAll(Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS)
+                        .build()
+                    return Futures.immediateFuture(
+                        MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller).setAvailablePlayerCommands(commands).build(),
+                    )
+                }
+            },
+        )
+        .build()
+
     private val _ui = MutableStateFlow(Ui())
     val ui: StateFlow<Ui> = _ui.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     /** The next attempt, waiting out the gap between two attempts. */
     private var probeJob: Job? = null
-    private val head = HeadRecorder()
+    /** The first bytes of the current load only: a new one each time, so a quick zap never shows the channel before's. */
+    private var head = HeadRecorder()
+    /** A live stall may last this long: the time Tampon waits for after a stall, plus room for a slow server. */
+    private val stallMs = STALL_MS + rebufferMs(buffer)
+    /** Stops a film paused for long, so the provider's connection is not held for nothing. */
+    private var idleJob: Job? = null
+    private val connectivity = appContext.getSystemService(ConnectivityManager::class.java)
+    /** Set while the error card shows: brings the stream back when the network returns. */
+    private var networkWatch: ConnectivityManager.NetworkCallback? = null
+    /** Films: where the last cut stopped, to tell a second cut at the same place from progress. */
+    private var cutAtMs = -1L
 
     /** Media3 retries a failed load at once and up to 6 times; space retries out instead. */
     private val loadErrors = object : DefaultLoadErrorHandlingPolicy(3) {
@@ -264,17 +321,26 @@ class PlayerController(
         player.addListener(
             object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    _ui.update { it.copy(buffering = playbackState == Player.STATE_BUFFERING, ended = it.ended && playbackState == Player.STATE_ENDED) }
+                    _ui.update {
+                        it.copy(buffering = playbackState == Player.STATE_BUFFERING, ended = it.ended && playbackState == Player.STATE_ENDED, seekable = seekableNow())
+                    }
                     if (playbackState == Player.STATE_ENDED && sources.isNotEmpty() && player.mediaItemCount > 0 && _ui.value.error == null) {
-                        if (_ui.value.isLive) liveEnded() else {
-                            rememberPosition()
-                            _ui.update { it.copy(ended = true) }
-                        }
+                        if (_ui.value.isLive) liveEnded() else vodEnded()
                     }
                 }
 
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    val seekable = seekableNow()
+                    if (seekable != _ui.value.seekable) _ui.update { it.copy(seekable = seekable) }
+                }
+
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                    if (!_ui.value.isLive || sources.isEmpty() || _ui.value.error != null) return
+                    _ui.update { it.copy(playWhenReady = playWhenReady) }
+                    if (sources.isEmpty() || _ui.value.error != null) return
+                    if (!_ui.value.isLive) {
+                        vodPlayWhenReady(playWhenReady)
+                        return
+                    }
                     if (!playWhenReady) {
                         // A paused live stream would keep the provider's connection open for nothing.
                         if (foreground && player.playbackState != Player.STATE_IDLE) {
@@ -310,19 +376,30 @@ class PlayerController(
         )
     }
 
-    /** [startMs]: for films and episodes, where to begin (a saved position). */
-    fun play(title: String, sources: List<Source>, live: Boolean, startMs: Long = 0L) {
+    /**
+     * [startMs]: for films and episodes, where to begin (a saved position). [first]: a source chosen
+     * by hand, kept as [switchTo] keeps one. [delayMs]: how long to wait before connecting (quick
+     * zapping: only the channel the user stops on opens a connection; the title shows at once).
+     */
+    fun play(title: String, sources: List<Source>, live: Boolean, startMs: Long = 0L, first: Int = 0, delayMs: Long = 0L) {
         if (sources.isEmpty()) return
+        val start = first.takeIf { it in sources.indices } ?: 0
         this.sources = sources
         positionMs = if (live) 0L else startMs.coerceAtLeast(0L)
         durationMs = C.TIME_UNSET
+        cutAtMs = -1L
         resumeOnStart = false
         resumeAction = null
         failures.clear()
         failed.clear()
-        manual = false
+        manual = start > 0
         droppedFrames = 0
         player.setPlaybackSpeed(1f)
+        // "Kapalı" chosen for one film is not carried over to the next one (nor a track of the one before).
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverrides()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .build()
         sideSubtitles.clear()
         pendingSubtitle = null
         pendingAudio = null
@@ -331,9 +408,28 @@ class PlayerController(
             isLive = live,
             sourceCount = sources.size,
             sources = items(),
+            manual = manual,
             resumedFromMs = positionMs.takeIf { it > 0 },
+            playWhenReady = player.playWhenReady,
         )
-        startSource(0)
+        if (delayMs <= 0L) {
+            startSource(start)
+            return
+        }
+        // The stream before stops now (its connection closes); the chosen one opens after the pause.
+        cancelPending()
+        watchJob?.cancel()
+        unwatchNetwork()
+        player.stop()
+        player.clearMediaItems()
+        _ui.update { it.copy(buffering = true) }
+        val next = { startSource(start) }
+        queued = next
+        probeJob = scope.launch {
+            delay(delayMs)
+            queued = null
+            next()
+        }
     }
 
     /**
@@ -382,35 +478,60 @@ class PlayerController(
         startSource(i)
     }
 
+    /** Play / pause, from the screen, the small player or a remote's key: safe at any moment, even with nothing loaded. */
     fun togglePause() {
+        val state = player.playbackState
         when {
+            sources.isEmpty() -> Unit // nothing to play (stopped, or not started yet)
             _ui.value.error != null -> retry() // the error card's player was stopped: start over properly
             probeJob?.isActive == true -> Unit // the next attempt starts by itself in a moment
-            player.isPlaying -> player.pause()
-            _ui.value.isLive && player.playbackState == Player.STATE_IDLE && player.playWhenReady -> load()
+            // Playing, or still loading to play: pause (deciding on isPlaying would "play" again while it loads).
+            player.playWhenReady && state != Player.STATE_IDLE && state != Player.STATE_ENDED -> player.pause()
+            // Live stopped (paused, halted for the test, left in the background): connect again, at "now".
+            _ui.value.isLive && state == Player.STATE_IDLE -> load()
+            state == Player.STATE_ENDED -> restartFromBeginning() // a film that played to its end: again from 0:00
             else -> {
-                if (!_ui.value.isLive && player.playbackState == Player.STATE_IDLE) player.prepare()
+                if (!_ui.value.isLive && state == Player.STATE_IDLE) {
+                    if (player.mediaItemCount == 0) {
+                        load()
+                        return
+                    }
+                    player.prepare()
+                }
                 player.play()
             }
         }
     }
 
-    /** Films and episodes: goes back to 0:00 after a resumed start. */
-    /** Films and episodes: jumps to [ms], kept inside the video. */
+    /**
+     * Where the film or episode is: the player's position, or the last known one while nothing is
+     * loaded (between two attempts, on the error card), when the player itself would say 0:00.
+     */
+    fun position(): Long = if (player.mediaItemCount == 0) positionMs else player.currentPosition
+
+    /** Films and episodes: jumps to [ms], kept inside the video. With nothing loaded, the next attempt starts there. */
     fun seekTo(ms: Long) {
-        if (_ui.value.isLive) return
+        if (_ui.value.isLive || sources.isEmpty()) return
+        val loaded = player.mediaItemCount > 0
+        // A stream that cannot seek would start again from its beginning.
+        if (loaded && !seekableNow()) return
         val length = player.duration.takeIf { it > 0 } ?: durationMs.takeIf { it > 0 }
         val target = ms.coerceAtLeast(0L).let { if (length != null) it.coerceAtMost(length - 1_000L).coerceAtLeast(0L) else it }
         positionMs = target
-        player.seekTo(target)
+        if (loaded) player.seekTo(target)
         _ui.update { it.copy(ended = false) }
     }
 
-    fun seekBy(deltaMs: Long) = seekTo(player.currentPosition + deltaMs)
+    fun seekBy(deltaMs: Long) = seekTo(position() + deltaMs)
 
+    /** Films and episodes: goes back to 0:00 after a resumed start, or after the end. */
     fun restartFromBeginning() {
         positionMs = 0L
-        player.seekTo(0L)
+        cutAtMs = -1L
+        if (player.mediaItemCount > 0) {
+            player.seekTo(0L)
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        }
         if (!player.playWhenReady) player.play()
         _ui.update { it.copy(resumedFromMs = null, ended = false) }
     }
@@ -428,7 +549,8 @@ class PlayerController(
 
     /**
      * The app left the screen. Live: the stream stops, so no sound plays behind the user's back and
-     * the provider's connection is free (they count them). Films: pause. Either comes back in [onAppStart].
+     * the provider's connection is free (they count them). Films: stop where they are (the
+     * connection is freed too) and go on from there. Either comes back in [onAppStart].
      */
     fun onAppStop() {
         if (!foreground) return
@@ -451,6 +573,10 @@ class PlayerController(
                 cancelPending()
             }
             player.pause()
+            idleJob?.cancel()
+            // The position stays: the player prepares again from the same moment on return.
+            if (player.mediaItemCount > 0) player.stop()
+            _ui.update { it.copy(buffering = false, status = null) }
         }
     }
 
@@ -464,7 +590,10 @@ class PlayerController(
         when {
             action != null -> action()
             _ui.value.isLive -> load()
-            else -> player.play()
+            else -> {
+                if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
+                player.play()
+            }
         }
     }
 
@@ -476,8 +605,14 @@ class PlayerController(
     private fun rememberPosition() {
         if (_ui.value.isLive || player.mediaItemCount == 0) return
         if (player.duration > 0) durationMs = player.duration
-        if (player.playbackState == Player.STATE_ENDED && durationMs > 0) positionMs = durationMs
-        else if (player.currentPosition > 0) positionMs = player.currentPosition
+        val at = player.currentPosition
+        if (player.playbackState == Player.STATE_ENDED) {
+            // Only a film that got to its end counts as watched: one cut short keeps where it stopped.
+            val last = maxOf(positionMs, at)
+            positionMs = if (durationMs > 0 && reachedEnd(last, durationMs)) durationMs else last
+        } else if (at > 0) {
+            positionMs = at
+        }
     }
 
     fun pause() = player.pause()
@@ -485,6 +620,8 @@ class PlayerController(
     fun stop() {
         cancelPending()
         watchJob?.cancel()
+        idleJob?.cancel()
+        unwatchNetwork()
         player.stop()
         player.clearMediaItems()
         sources = emptyList()
@@ -504,15 +641,17 @@ class PlayerController(
 
     fun release() {
         scope.cancel()
+        unwatchNetwork()
+        session.release()
         player.release()
     }
 
     private fun startSource(i: Int) {
+        val source = sources.getOrNull(i) ?: return
         cancelPending()
         reconnects = 0
         droppedFrames = 0
         index = i
-        val source = sources[i]
         val path = source.url.substringBefore('?').lowercase()
         val format = when {
             path.endsWith(".m3u8") -> Kind.HLS
@@ -524,15 +663,21 @@ class PlayerController(
     }
 
     private fun load(startMs: Long = C.TIME_UNSET) {
-        val source = sources[index]
+        // Also reached from play / pause after stop(): nothing to load then.
+        val source = sources.getOrNull(index) ?: return
+        unwatchNetwork()
+        idleJob?.cancel()
         // A film that already played continues where it was (a retry, another address, a return to the app).
         val start = if (startMs != C.TIME_UNSET) startMs else if (!_ui.value.isLive && positionMs > 0) positionMs else C.TIME_UNSET
         val http = OkHttpDataSource.Factory(http).setUserAgent(attempt.userAgent).setTransferListener(transfer)
         source.referrer?.let { http.setDefaultRequestProperties(mapOf("Referer" to it)) }
         // Keeps the first bytes of the player's own connection, to explain a failure without asking again.
-        val dataSource = DataSource.Factory { TeeDataSource(http.createDataSource(), head) }
+        val recorder = HeadRecorder()
+        val dataSource = DataSource.Factory { TeeDataSource(http.createDataSource(), recorder) }
         val item = MediaItem.Builder()
             .setUri(attempt.url ?: source.url)
+            // The title only (the address carries the login): shown by the system's media controls.
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(_ui.value.title).build())
             .apply {
                 when (attempt.format) {
                     Kind.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -560,7 +705,7 @@ class PlayerController(
         }
         val mediaSource = if (sideSubtitles.isEmpty()) main else MergingMediaSource(main, *sideSubtitles.map(::subtitleSource).toTypedArray())
         loadedBytes.set(0)
-        head.reset()
+        head = recorder
         lastType = null
         playingSince = 0
         firstFrame = false
@@ -571,7 +716,7 @@ class PlayerController(
         player.playWhenReady = foreground
         watch()
         val label = labelOf(index) + (attempt.url?.let { " · " + addressLabel() } ?: "")
-        _ui.update { it.copy(sourceIndex = index, sourceLabel = label, error = null, status = null) }
+        _ui.update { it.copy(sourceIndex = index, sourceLabel = label, error = null, status = null, playWhenReady = player.playWhenReady) }
     }
 
     private fun handleError(error: PlaybackException) {
@@ -616,17 +761,24 @@ class PlayerController(
 
     /**
      * Watches the attempt once a second: shows how much has arrived while loading, and gives up on
-     * an address that keeps loading for [STALL_MS] (a black screen with a spinner tells nobody anything).
+     * an address that keeps loading for [stallMs] (a black screen with a spinner tells nobody anything).
      */
     private fun watch() {
         watchJob?.cancel()
         watchJob = scope.launch {
             var waitingSince = SystemClock.elapsedRealtime()
             val live = _ui.value.isLive
+            var seenBytes = loadedBytes.get()
+            var grewAt = 0L
             while (true) {
                 delay(1000)
                 val now = SystemClock.elapsedRealtime()
                 if (!live && player.isPlaying) rememberPosition()
+                val bytes = loadedBytes.get()
+                if (bytes > seenBytes) {
+                    seenBytes = bytes
+                    grewAt = now
+                }
                 val waiting = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING
                 // A film that has shown a picture may buffer as long as it needs (a seek in a big file,
                 // slow Wi-Fi): only the first start is watched. Live streams are watched all the time.
@@ -635,10 +787,11 @@ class PlayerController(
                     if (_ui.value.status != null) _ui.update { it.copy(status = null) }
                     continue
                 }
-                val bytes = loadedBytes.get()
                 val waited = (now - waitingSince) / 1000
                 _ui.update { it.copy(status = "${size(bytes)} geldi · $waited sn") }
-                if (now - waitingSince >= (if (live) STALL_MS else VOD_STALL_MS)) {
+                // A live stream that played and is refilling after a gap gets more time while data still arrives.
+                val flowing = live && firstFrame && now - grewAt < FLOW_MS
+                if (stalled(now - waitingSince, if (live) stallMs else VOD_STALL_MS, flowing)) {
                     giveUp(
                         if (bytes == 0L) "${(now - waitingSince) / 1000} sn boyunca hiç veri gelmedi"
                         else "Veri geldi (${size(bytes)}, ${typeText()}) ama oynatılamadı · ${tracksText()}",
@@ -989,6 +1142,99 @@ class PlayerController(
         player.stop()
         player.clearMediaItems()
         _ui.update { it.copy(error = message, failures = failures.toList(), buffering = false, status = null) }
+        watchNetwork()
+    }
+
+    /**
+     * While the error card shows: when the network comes back after it was gone (Wi-Fi back, the
+     * modem restarted), try again by itself. A network that was there all along changes nothing.
+     */
+    private fun watchNetwork() {
+        val cm = connectivity ?: return
+        if (networkWatch != null) return
+        var down = cm.activeNetwork == null
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                scope.launch { down = true }
+            }
+
+            override fun onAvailable(network: Network) {
+                val self = this
+                scope.launch {
+                    if (networkWatch !== self || !down) return@launch
+                    down = false
+                    // In the background it waits for the user: no connection behind their back.
+                    if (foreground && _ui.value.error != null && sources.isNotEmpty()) retry()
+                }
+            }
+        }
+        networkWatch = callback
+        // Called on the system's own thread; the work above goes to the main thread.
+        runCatching { cm.registerDefaultNetworkCallback(callback) }.onFailure { networkWatch = null }
+    }
+
+    private fun unwatchNetwork() {
+        val callback = networkWatch ?: return
+        networkWatch = null
+        runCatching { connectivity?.unregisterNetworkCallback(callback) }
+    }
+
+    /**
+     * A film or episode "ended". Over HTTP a dropped connection can look like an end: only one that
+     * got near its length counts as watched (and moves on to the next episode); one cut short goes on
+     * from where it stopped, and says so if it cannot.
+     */
+    private fun vodEnded() {
+        if (player.duration > 0) durationMs = player.duration
+        val last = maxOf(positionMs, player.currentPosition)
+        if (durationMs <= 0 || reachedEnd(last, durationMs)) {
+            rememberPosition()
+            _ui.update { it.copy(ended = true) }
+            return
+        }
+        positionMs = last
+        // Cut again at the same place (or too often): the server will not give the rest.
+        if (last <= cutAtMs + MIN_VOD_PROGRESS_MS || reconnects >= MAX_RECONNECTS) {
+            giveUp("Yayın kesildi: ${timeText(last)} / ${timeText(durationMs)}")
+            return
+        }
+        cutAtMs = last
+        reconnects++
+        later { load() }
+    }
+
+    /**
+     * Films: a play that finds the player stopped (after a long pause, the app's return, a headset
+     * button) prepares it again from the same moment; a pause that lasts [LONG_PAUSE_MS] stops it,
+     * so the provider's connection is not held for nothing.
+     */
+    private fun vodPlayWhenReady(playWhenReady: Boolean) {
+        idleJob?.cancel()
+        if (playWhenReady) {
+            if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0 && probeJob?.isActive != true) player.prepare()
+            return
+        }
+        idleJob = scope.launch {
+            delay(LONG_PAUSE_MS)
+            val state = player.playbackState
+            if (!player.playWhenReady && player.mediaItemCount > 0 && state != Player.STATE_IDLE && state != Player.STATE_ENDED) {
+                rememberPosition()
+                player.stop()
+            }
+        }
+    }
+
+    /** False only when the player knows the film cannot seek; while it is still finding out, the last answer stays. */
+    private fun seekableNow(): Boolean {
+        val timeline = player.currentTimeline
+        if (player.mediaItemCount == 0 || timeline.isEmpty) return _ui.value.seekable
+        val window = timeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
+        return if (window.isPlaceholder) _ui.value.seekable else window.isSeekable
+    }
+
+    private fun timeText(ms: Long): String {
+        val s = ms / 1000
+        return if (s >= 3600) "%d:%02d:%02d".format(Locale.ROOT, s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(Locale.ROOT, s / 60, s % 60)
     }
 
     /**
@@ -1063,7 +1309,14 @@ class PlayerController(
 
     companion object {
         private val TURKISH: Locale = Locale.forLanguageTag("tr")
+        private val SESSION_IDS = AtomicInteger()
         private const val STALL_MS = 25_000L
+        /** New bytes within this time count as data still arriving. */
+        private const val FLOW_MS = 4_000L
+        /** A paused film is stopped after this long (its place is kept). */
+        private const val LONG_PAUSE_MS = 5 * 60_000L
+        /** A film cut again within this much of the last cut made no progress. */
+        private const val MIN_VOD_PROGRESS_MS = 5_000L
         /** A film's first start from a big file (or from the middle of one) may take longer. */
         private const val VOD_STALL_MS = 45_000L
         private const val ATTEMPT_GAP_MS = 3_000L
@@ -1084,6 +1337,20 @@ class PlayerController(
 
         private fun labelOf(sources: List<Source>, i: Int): String = sources[i].label.ifEmpty { "Kaynak ${i + 1}" }
 
+        /**
+         * A film that stopped at [lastMs] of [durationMs] got to its end: the last 5 % or minute, the
+         * credits (the same rule as "watched" in SettingsStore's WatchProgress).
+         */
+        internal fun reachedEnd(lastMs: Long, durationMs: Long): Boolean =
+            durationMs > 0 && durationMs - lastMs <= maxOf(durationMs / 20, 60_000L)
+
+        /**
+         * A stall of [waitedMs] is given up at [limitMs]; while bytes still arrive ([flowing]) it may
+         * last twice as long: a live stream refilling its buffer after a gap is not a dead one.
+         */
+        internal fun stalled(waitedMs: Long, limitMs: Long, flowing: Boolean): Boolean =
+            waitedMs >= limitMs && (!flowing || waitedMs >= 2 * limitMs)
+
         /** [sources] as the Kaynaklar screen lists them: no login in the name, the server without the address. */
         fun itemsOf(sources: List<Source>, failed: Set<Int> = emptySet()): List<SourceItem> = sources.mapIndexed { i, s ->
             SourceItem(
@@ -1099,11 +1366,23 @@ class PlayerController(
 
 /**
  * How much is loaded before playback starts and after a stall. Quick start is Media3's own;
- * the others wait longer at the start so that a slow server stalls less afterwards.
+ * the others wait longer at the start so that a slow server stalls less afterwards. Their memory
+ * is capped ([BUFFER_BYTES]): minutes of a high bitrate would not fit an Android TV's memory, and
+ * reaching the cap also lets playback start.
  */
 @OptIn(UnstableApi::class)
 private fun loadControl(level: Int): LoadControl = when (level) {
-    1 -> DefaultLoadControl.Builder().setBufferDurationsMs(50_000, 90_000, 5_000, 10_000).build()
-    2 -> DefaultLoadControl.Builder().setBufferDurationsMs(90_000, 180_000, 10_000, 20_000).build()
+    1 -> DefaultLoadControl.Builder().setBufferDurationsMs(50_000, 90_000, 5_000, rebufferMs(1).toInt()).setTargetBufferBytes(BUFFER_BYTES).build()
+    2 -> DefaultLoadControl.Builder().setBufferDurationsMs(90_000, 180_000, 10_000, rebufferMs(2).toInt()).setTargetBufferBytes(BUFFER_BYTES).build()
     else -> DefaultLoadControl()
 }
+
+/** How much a stalled stream loads again before it goes on, per Tampon level. */
+@OptIn(UnstableApi::class)
+private fun rebufferMs(level: Int): Long = when (level) {
+    1 -> 10_000L
+    2 -> 20_000L
+    else -> DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS.toLong()
+}
+
+private const val BUFFER_BYTES = 64 * 1024 * 1024

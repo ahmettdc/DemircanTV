@@ -32,6 +32,9 @@ fun TabletApp(vm: MainViewModel) {
 
 @Composable
 private fun TabletContent(vm: MainViewModel) {
+    // Each screen keeps its search, filters and scroll while another is open (full screen, a series).
+    // Made before the picture-in-picture return, so coming back from the small window keeps them too.
+    val saved = rememberSaveableStateHolder()
     if (vm.inPictureInPicture) {
         // The small window over other apps: the picture alone.
         Box(Modifier.fillMaxSize().background(Color.Black)) { VideoSurface(vm.player.player, Modifier.fillMaxSize()) }
@@ -47,8 +50,6 @@ private fun TabletContent(vm: MainViewModel) {
         is Screen.SeriesDetail, Screen.Import, Screen.Start -> true
         else -> false
     }
-    // Each screen keeps its search, filters and scroll while another is open (full screen, a series).
-    val saved = rememberSaveableStateHolder()
     Surface(color = Dtv.Ground, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
             CompositionLocalProvider(LocalBottomInset provides if (mini) MINI_PLAYER_SPACE else 0.dp) {

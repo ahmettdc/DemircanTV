@@ -121,11 +121,14 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     private val _test = MutableStateFlow<TestReport?>(null)
     val test: StateFlow<TestReport?> = _test.asStateFlow()
     private var testJob: Job? = null
+    /** The test stopped a stream that was playing or loading: it starts again when the test closes. */
+    private var haltedForTest = false
 
     /** Stops the channel (freeing its connection) and tests its current source from this device. */
     fun startTest() {
         val url = player.currentSourceUrl() ?: return
         val title = player.ui.value.title
+        haltedForTest = player.ui.value.error == null
         player.halt()
         testJob?.cancel()
         _test.value = TestReport(emptyList(), running = true)
@@ -143,6 +146,10 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     fun closeTest() {
         testJob?.cancel()
         _test.value = null
+        if (haltedForTest) {
+            haltedForTest = false
+            player.retry()
+        }
     }
 
     /** What the lists show: without what the parental lock hides while the PIN has not been given. */
@@ -610,17 +617,30 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     // ---------------------------------------------------------------- playback
 
     fun playChannel(channel: Channel, fullscreen: Boolean = false) {
+        // The channel already on is not started again (a new connection, and providers count them);
+        // after an error it tries again.
+        if (isPlaying(channel)) {
+            if (player.ui.value.error != null) player.retry()
+            if (fullscreen) openPlayer()
+            return
+        }
         guard(isLocked(channel), channel.name) { playChannel(channel, sourceOrder.value, fullscreen) }
     }
 
-    private fun playChannel(channel: Channel, order: Map<String, List<String>>, fullscreen: Boolean) {
+    /** [channel] is the live channel in the player: playing, loading or on its error card. */
+    fun isPlaying(channel: Channel): Boolean = channel.id == currentChannelId && player.ui.value.let { it.active && it.isLive }
+
+    /** [firstKey]: start from this source, chosen by hand. [delayMs]: see [PlayerController.play]. */
+    private fun playChannel(channel: Channel, order: Map<String, List<String>>, fullscreen: Boolean, firstKey: String? = null, delayMs: Long = 0L) {
         saveProgress()
         forgetVod()
         playingVodId = null
         currentEpisode = null
         currentChannelId = channel.id
         // The order set in Kaynaklar; without one, the quality order.
-        player.play(channel.name, SourceOrder.apply(channel.sources, order[channel.id]), live = true)
+        val sources = SourceOrder.apply(channel.sources, order[channel.id])
+        val first = firstKey?.let { key -> sources.indexOfFirst { SourceKey.of(it.url) == key } }?.takeIf { it >= 0 } ?: 0
+        player.play(channel.name, sources, live = true, first = first, delayMs = delayMs)
         viewModelScope.launch { settings.setLastChannel(channel.id) }
         if (fullscreen) openPlayer()
     }
@@ -885,11 +905,17 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         saveOrder(channel, SourceOrder.raise(now, key))
     }
 
-    /** Plays [channel] from source [key] (chosen by hand, see [PlayerController.switchTo]). */
+    /** Plays [channel] from source [key] (chosen by hand, see [PlayerController.switchTo]), after the PIN when it is locked. */
     fun playSource(channel: Channel, key: String) {
-        playChannel(channel)
-        val i = player.ui.value.sources.indexOfFirst { it.key == key }
-        if (i > 0) player.switchTo(i)
+        guard(isLocked(channel), channel.name) {
+            if (isPlaying(channel)) {
+                val i = player.ui.value.sources.indexOfFirst { it.key == key }
+                if (i >= 0) player.switchTo(i)
+            } else {
+                // Straight to the chosen source: no connection to the first one on the way.
+                playChannel(channel, sourceOrder.value, fullscreen = false, firstKey = key)
+            }
+        }
     }
 
     /** What the Kaynaklar screen shows of a channel that is not playing. */
@@ -1043,16 +1069,54 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         playingVodId = id
         playingEpisode = null
         val startMs = if (playerPrefs.value.resume) watchProgress.value[id]?.resumeAtMs ?: 0L else 0L
+        markedWhilePlaying = null
         player.play(title, listOf(source), live = false, startMs = startMs)
+        saveProgressEvery(id)
         openPlayer()
     }
 
     /** Saves where the film or episode playing was left. */
     private fun saveProgress() {
         val id = playingVodId ?: return
+        // Marked watched by hand while it plays: the mark stays, not the place it got to.
+        if (id == markedWhilePlaying) return
         val (position, length) = player.vodProgress() ?: return
         val episode = playingEpisode
         viewModelScope.launch { settings.saveProgress(id, position, length, episode) }
+    }
+
+    private var progressJob: Job? = null
+    /** The film or episode marked watched from the player's menu while it plays. */
+    private var markedWhilePlaying: String? = null
+
+    /** Saves where film or episode [id] is every [PROGRESS_SAVE_MS] while it plays, not only when it is left. */
+    private fun saveProgressEvery(id: String) {
+        progressJob?.cancel()
+        progressJob = viewModelScope.launch {
+            while (true) {
+                delay(PROGRESS_SAVE_MS)
+                if (playingVodId != id) break
+                if (player.player.isPlaying) saveProgress()
+            }
+        }
+    }
+
+    /** The film or episode playing (its id), for the player's "İzlendi" menu item; null for live and archive. */
+    val playingVod: String? get() = playingVodId
+
+    /** Marks the film or episode playing watched, or takes its mark off, from the player's menu. */
+    fun setPlayingWatched(watched: Boolean) {
+        val id = playingVodId ?: return
+        val lib = library.value ?: return
+        val movie = lib.movies.firstOrNull { it.id == id }
+        val episode = currentEpisode?.takeIf { it.second == id }?.let { (seriesId, _) ->
+            lib.series.firstOrNull { it.id == seriesId }?.let { series -> series.episodes.firstOrNull { it.id == id }?.let { series to it } }
+        }
+        markedWhilePlaying = if (watched) id else null
+        when {
+            movie != null -> setWatched(movie, watched)
+            episode != null -> setWatched(episode.first, listOf(episode.second), watched)
+        }
     }
 
     /** Stops whatever plays (the mini player's ✕ too). */
@@ -1063,7 +1127,10 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         playingEpisode = null
         currentEpisode = null
         currentChannelId = null
+        progressJob?.cancel()
         player.stop()
+        // Nothing left to stop: the sleep timer goes too (no "stops in a minute" over an empty screen).
+        if (sleepAt != null) setSleepTimer(null)
     }
 
     fun openFullscreen() {
@@ -1086,7 +1153,8 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             .map { step -> if (i < 0) order[(step - 1).mod(order.size)] else order[(i + delta * step).mod(order.size)] }
             .firstOrNull { !isLocked(it) } ?: return
         if (next.id == currentChannelId) return // every other channel is locked
-        playChannel(next)
+        // The name shows at once; only the channel the user stops on connects (quick presses do not pile up connections).
+        playChannel(next, sourceOrder.value, fullscreen = false, delayMs = ZAP_SETTLE_MS)
     }
 
     /** The channel ids the live list shows, in order (see [zap]). */
@@ -1227,6 +1295,11 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         sleepJob = viewModelScope.launch {
             if (length > SLEEP_WARNING_MS) {
                 delay(length - SLEEP_WARNING_MS)
+                if (!player.ui.value.active) {
+                    // Nothing plays any more: no warning, nothing to stop.
+                    setSleepTimer(null)
+                    return@launch
+                }
                 sleepWarning = true
                 delay(SLEEP_WARNING_MS)
             } else {
@@ -1491,6 +1564,10 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         /** The live list's "Son izlenenler". */
         const val RECENT_GROUP = "\u0000recent"
         private const val SLEEP_WARNING_MS = 60_000L
+        /** Quick next / previous presses: the channel connects once they stop for this long. */
+        private const val ZAP_SETTLE_MS = 450L
+        /** A film or episode playing saves where it is this often (a crash or power cut loses no more). */
+        private const val PROGRESS_SAVE_MS = 30_000L
         private const val MAX_SHIFT_MS = 60_000L
         private const val EPG_RETRY_MS = 60 * 60 * 1000L
         private const val MAX_BACKUP_BYTES = 8 * 1024 * 1024

@@ -19,12 +19,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -212,10 +216,16 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
     }
 
     /** Why [url] could not be read, with no account name or password in it. */
-    private fun reason(e: Exception, url: String): String = when (e) {
-        is AccessBlockedException -> e.message.orEmpty()
-        is UnknownHostException -> "sunucu bulunamadı."
-        else -> XtreamUrls.mask(Redact.text(e.message ?: e.javaClass.simpleName), url)
+    private fun reason(e: Exception, url: String): String {
+        val server = url.toHttpUrlOrNull()?.let { "${it.host}:${it.port}" } ?: "sunucu"
+        return when {
+            e is AccessBlockedException -> e.message.orEmpty()
+            e is UnknownHostException -> "$server bulunamadı."
+            e is ConnectException || e is SocketTimeoutException && e.message.orEmpty().startsWith("failed to connect") ->
+                "$server sunucusuna bağlanılamadı; sunucu kapalı ya da bu ağdan erişilemiyor."
+            e is SocketTimeoutException -> "$server yanıt vermeyi bıraktı."
+            else -> XtreamUrls.mask(Redact.text(e.message ?: e.javaClass.simpleName), url)
+        }
     }
 
     private fun writeCache(target: File, guide: Guide, source: String, origin: EpgOrigin) {
@@ -289,20 +299,29 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
                 if (fresh.isNotEmpty()) steps += origin to fresh
             }
             config.epgUrl?.trim()?.takeIf(::isWeb)?.let { add(EpgOrigin.CUSTOM, listOf(it)) }
-            lib?.epgUrl?.split(',', ' ', '\n')?.map { it.trim() }?.filter(::isWeb)?.distinct()?.let { add(EpgOrigin.LIST, it) }
+            val listUrls = lib?.epgUrl?.split(',', ' ', '\n')?.map { it.trim() }?.filter(::isWeb)?.distinct().orEmpty()
+            add(EpgOrigin.LIST, listUrls)
             val panel = config.xtream
                 ?: if (config.kind == SourceKind.URL && config.source.contains("get.php", ignoreCase = true)) XtreamAccount.fromApiUrl(config.source) else null
             panel?.let { add(EpgOrigin.PANEL, listOf(it.epgUrl)) }
-            lib?.let(::foundInAddresses)?.let { add(EpgOrigin.FOUND, listOf(it)) }
+            lib?.let { foundInAddresses(it, listUrls) }?.let { add(EpgOrigin.FOUND, listOf(it)) }
             return EpgPlan(steps)
         }
 
         /** The xmltv.php of the panel most channels (or films) play from. */
-        private fun foundInAddresses(lib: Library): String? {
+        private fun foundInAddresses(lib: Library, listUrls: List<String>): String? {
             val urls = lib.channels.asSequence().flatMap { c -> c.sources.asSequence().map { it.url } } +
                 lib.movies.asSequence().map { it.source.url }
-            val account = XtreamUrls.mainAccount(urls) ?: return null
-            return runCatching { XtreamAccount(account.base, account.user, account.pass).epgUrl }.getOrNull()
+            XtreamUrls.mainAccount(urls)?.let { a ->
+                return runCatching { XtreamAccount(a.base, a.user, a.pass).epgUrl }.getOrNull()
+            }
+            // The channel addresses hide the account, but the list's own guide address names it:
+            // ask the server the channels play from (the list's guide server may be another one).
+            val login = listUrls.firstNotNullOfOrNull { XtreamAccount.fromApiUrl(it) } ?: return null
+            val base = urls.mapNotNull { url ->
+                url.toHttpUrlOrNull()?.let { HttpUrl.Builder().scheme(it.scheme).host(it.host).port(it.port).build().toString().trimEnd('/') }
+            }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return null
+            return runCatching { XtreamAccount(base, login.user, login.pass).epgUrl }.getOrNull()
         }
 
         private fun isWeb(url: String) = url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)

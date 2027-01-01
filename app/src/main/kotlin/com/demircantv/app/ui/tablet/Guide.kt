@@ -527,7 +527,7 @@ internal fun GuideSection(vm: MainViewModel) {
                     origins.isEmpty() -> "Bu liste bir rehber adresi vermiyor, kanal adreslerinden de bulunamadı; aşağıya bir adres ekleyebilirsin."
                     !guide.isEmpty && used != EpgOrigin.NONE -> "Kaynak: ${used.label.replaceFirstChar { it.lowercase(Locale.forLanguageTag("tr")) }}." +
                         if (origins.size > 1) " Sırayla denenenler: ${origins.joinToString(" → ") { it.label }}." else ""
-                    origins.size == 1 -> "Kaynak: ${origins[0].label.replaceFirstChar { it.lowercase(Locale.forLanguageTag("tr")) }}."
+                    origins.size == 1 -> "Tek kaynak: ${origins[0].label.replaceFirstChar { it.lowercase(Locale.forLanguageTag("tr")) }}. Kanal adreslerinden başka bir rehber adresi çıkmadı."
                     else -> "Sırayla denenir: ${origins.joinToString(" → ") { it.label }}."
                 },
                 color = Dtv.Muted,

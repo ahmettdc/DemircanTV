@@ -152,6 +152,19 @@ class EpgRepositoryTest {
             listOf(EpgOrigin.FOUND to listOf("http://p.invalid:8080/xmltv.php?username=ad&password=sifre")),
             EpgRepository.plan(file, fromPanel).steps,
         )
+        // The list names a guide on another server and its channel addresses hide the account:
+        // the server the channels play from is asked with the login of the list's guide address.
+        val hidden = Library.EMPTY.copy(
+            epgUrl = "http://guide.invalid:2086/xmltv.php?username=ad&password=sifre",
+            channels = listOf(Channel("ch:1", "TRT 1", "Ulusal", null, null, listOf(Source("http://p.invalid:8080/play/abc123", Quality.HD, "TRT 1")))),
+        )
+        assertEquals(
+            listOf(
+                EpgOrigin.LIST to listOf("http://guide.invalid:2086/xmltv.php?username=ad&password=sifre"),
+                EpgOrigin.FOUND to listOf("http://p.invalid:8080/xmltv.php?username=ad&password=sifre"),
+            ),
+            EpgRepository.plan(plain, hidden).steps,
+        )
         // The same address twice is tried once.
         val samePanel = plain.copy(source = "http://p.invalid:8080/get.php?username=ad&password=sifre")
         assertEquals(listOf(EpgOrigin.PANEL), EpgRepository.plan(samePanel, fromPanel).origins)
@@ -179,6 +192,20 @@ class EpgRepositoryTest {
             "Rehber alınamadı:\n• Senin eklediğin adres: indirilemedi: Sunucu 403 yanıtı verdi.\n• Kanal adreslerinden bulunan sağlayıcı rehberi (xmltv.php): kanallar bu listedekilerle eşleşmedi.",
             message,
         )
+        assertFalse("sifre" in message)
+    }
+
+    @Test
+    fun aServerThatCannotBeReachedIsNamedPlainly() = runBlocking {
+        val closed = MockWebServer().apply { start() }
+        val url = closed.url("/xmltv.php?username=ad&password=sifre").toString()
+        val port = closed.port
+        closed.close()
+        val repo = repo()
+        repo.load("t5")
+        assertFalse(repo.refresh("t5", listOf(url), channels, now))
+        val message = (repo.state.value as EpgRepository.State.Failed).message
+        assertTrue(message, message.endsWith(":$port sunucusuna bağlanılamadı; sunucu kapalı ya da bu ağdan erişilemiyor."))
         assertFalse("sifre" in message)
     }
 }

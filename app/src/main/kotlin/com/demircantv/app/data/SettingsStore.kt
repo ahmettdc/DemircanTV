@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.demircantv.core.classify.GroupOverride
 import com.demircantv.core.library.CategoryEdits
@@ -14,6 +16,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 enum class SourceKind { URL, FILE, XTREAM }
 
@@ -37,9 +41,34 @@ data class PlaylistConfig(
     val source: String,
     val kind: SourceKind,
     val refreshOnStart: Boolean,
+    /** Which of the saved lists (Settings › Listeler); the first list, from before there were several, is [MAIN_ID]. */
+    val id: String = MAIN_ID,
 ) {
     val isFile: Boolean get() = kind == SourceKind.FILE
     val xtream: XtreamAccount? get() = if (kind == SourceKind.XTREAM) XtreamAccount.fromApiUrl(source) else null
+
+    companion object {
+        const val MAIN_ID = "main"
+        private val ID = Regex("[a-z0-9]{1,24}")
+
+        fun newId(): String = "l" + java.util.UUID.randomUUID().toString().replace("-", "").take(10)
+
+        fun isId(id: String): Boolean = ID.matches(id)
+    }
+}
+
+/** Settings › Ebeveyn kilidi. */
+data class ParentalPrefs(
+    /** "salt:hash" of the PIN (see [com.demircantv.core.library.PinCode]); null: no PIN. */
+    val pinHash: String? = null,
+    /** Categories (the list's groups or the user's own) that ask for the PIN. */
+    val locked: Set<String> = emptySet(),
+    /** Locked things are not listed at all, nor found by search, until the PIN is given. */
+    val hideLocked: Boolean = false,
+) {
+    val hasPin: Boolean get() = pinHash != null
+    /** Something is locked. */
+    val active: Boolean get() = pinHash != null && locked.isNotEmpty()
 }
 
 /** What the user changed about how the list is read: hidden groups, split sources. */
@@ -63,7 +92,11 @@ data class PlayerPrefs(
 /** Settings › Görünüm. */
 data class LookPrefs(val channelNumbers: Boolean = true, val dense: Boolean = false)
 
-private val Context.dataStore by preferencesDataStore(name = "settings")
+// A settings file that cannot be read starts empty rather than crashing every start.
+private val Context.dataStore by preferencesDataStore(
+    name = "settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * Small settings kept on this device. The playlist address is stored encrypted ([SecretBox]);
@@ -102,6 +135,39 @@ class SettingsStore(private val context: Context) {
         val autoUpdate = booleanPreferencesKey("auto_update")
         val updateCheckedAt = longPreferencesKey("update_checked_at")
         val gesturesSeen = booleanPreferencesKey("gestures_seen")
+        /** Every saved list as an encrypted JSON array (the addresses carry logins). */
+        val playlists = stringPreferencesKey("playlists_enc")
+        val activePlaylist = stringPreferencesKey("active_playlist")
+        val pinHash = stringPreferencesKey("parental_pin")
+        val lockedGroups = stringSetPreferencesKey("parental_locked")
+        val hideLocked = booleanPreferencesKey("parental_hide")
+    }
+
+    val parental: Flow<ParentalPrefs> = context.dataStore.data.map { p ->
+        ParentalPrefs(p[Keys.pinHash], p[Keys.lockedGroups].orEmpty(), p[Keys.hideLocked] ?: false)
+    }.distinctUntilChanged()
+
+    /** [hash] null takes the PIN away, and with it every lock. */
+    suspend fun setPin(hash: String?) {
+        context.dataStore.edit {
+            if (hash == null) {
+                it.remove(Keys.pinHash)
+                it.remove(Keys.lockedGroups)
+            } else {
+                it[Keys.pinHash] = hash
+            }
+        }
+    }
+
+    suspend fun setLocked(group: String, locked: Boolean) {
+        context.dataStore.edit {
+            val now = it[Keys.lockedGroups].orEmpty()
+            it[Keys.lockedGroups] = if (locked) now + group else now - group
+        }
+    }
+
+    suspend fun setHideLocked(hide: Boolean) {
+        context.dataStore.edit { it[Keys.hideLocked] = hide }
     }
 
     val choices: Flow<LibraryChoices> = context.dataStore.data.map { p ->
@@ -204,10 +270,6 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[Keys.gesturesSeen] = seen }
     }
 
-    suspend fun setRefreshOnStart(on: Boolean) {
-        context.dataStore.edit { it[Keys.refreshOnStart] = on }
-    }
-
     /** Film or episode id → where it was left. */
     val watchProgress: Flow<Map<String, WatchProgress>> = context.dataStore.data.map { p ->
         p[Keys.watchProgress].orEmpty().mapNotNull(::parseProgress).toMap()
@@ -229,12 +291,18 @@ class SettingsStore(private val context: Context) {
         return parts[0] to WatchProgress(pos, dur, at)
     }
 
-    /** Decrypted only when the playlist's own keys change, and off the main thread. */
-    val playlist: Flow<PlaylistConfig?> = context.dataStore.data
-        .map { p -> RawPlaylist(p[Keys.playlistName], p[Keys.playlistSource], p[Keys.playlistIsFile], p[Keys.playlistKind], p[Keys.refreshOnStart]) }
+    /** Every saved list, and which one is in use. Decrypted only when they change, and off the main thread. */
+    private val lists: Flow<Pair<List<PlaylistConfig>, String?>> = context.dataStore.data
+        .map { p -> RawLists(p[Keys.playlists], p[Keys.activePlaylist], legacy(p)) }
         .distinctUntilChanged()
-        .map { it.toPlaylist() }
+        .map { raw -> raw.decode() to raw.active }
         .flowOn(Dispatchers.Default)
+
+    val playlists: Flow<List<PlaylistConfig>> = lists.map { it.first }.distinctUntilChanged()
+
+    /** The list in use. */
+    val playlist: Flow<PlaylistConfig?> = lists.map { (all, active) -> all.firstOrNull { it.id == active } ?: all.firstOrNull() }
+        .distinctUntilChanged()
 
     val favorites: Flow<Set<String>> = context.dataStore.data.map { it[Keys.favorites] ?: emptySet() }
 
@@ -259,14 +327,35 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    suspend fun savePlaylist(config: PlaylistConfig) {
-        val encrypted = box.encrypt(config.source)
-        context.dataStore.edit {
-            it[Keys.playlistName] = config.name
-            it[Keys.playlistSource] = encrypted
-            it[Keys.playlistIsFile] = config.isFile
-            it[Keys.playlistKind] = config.kind.name
-            it[Keys.refreshOnStart] = config.refreshOnStart
+    /** Adds [config] or replaces the list with its id, and makes it the one in use. */
+    suspend fun savePlaylist(config: PlaylistConfig) = editLists { all, _ ->
+        val i = all.indexOfFirst { it.id == config.id }
+        (if (i < 0) all + config else all.toMutableList().apply { set(i, config) }) to config.id
+    }
+
+    suspend fun setActivePlaylist(id: String) = editLists { all, _ -> all to id }
+
+    suspend fun deletePlaylist(id: String) = editLists { all, active -> all.filterNot { it.id == id } to active.takeIf { it != id } }
+
+    /** "Her açılışta güncelle" of the list in use. */
+    suspend fun setRefreshOnStart(on: Boolean) = editLists { all, active ->
+        all.map { if (it.id == active) it.copy(refreshOnStart = on) else it } to active
+    }
+
+    /** [change] gets the lists and the id of the one in use, and gives them back changed. */
+    private suspend fun editLists(change: (List<PlaylistConfig>, String?) -> Pair<List<PlaylistConfig>, String?>) {
+        context.dataStore.edit { p ->
+            val raw = RawLists(p[Keys.playlists], p[Keys.activePlaylist], legacy(p))
+            val before = raw.decode()
+            val current = raw.active?.takeIf { id -> before.any { it.id == id } } ?: before.firstOrNull()?.id
+            val (all, active) = change(before, current)
+            if (all.isEmpty()) p.remove(Keys.playlists) else p[Keys.playlists] = box.encrypt(encode(all))
+            val keep = active?.takeIf { id -> all.any { it.id == id } } ?: all.firstOrNull()?.id
+            if (keep != null) p[Keys.activePlaylist] = keep else p.remove(Keys.activePlaylist)
+            // The single list of versions before 0.1.22 now lives in the array.
+            listOf(Keys.playlistName, Keys.playlistSource, Keys.playlistKind).forEach { p.remove(it) }
+            p.remove(Keys.playlistIsFile)
+            p.remove(Keys.refreshOnStart)
         }
     }
 
@@ -280,6 +369,36 @@ class SettingsStore(private val context: Context) {
     suspend fun setLastChannel(channelId: String) {
         context.dataStore.edit { it[Keys.lastChannel] = channelId }
     }
+
+    private fun legacy(p: androidx.datastore.preferences.core.Preferences) =
+        RawPlaylist(p[Keys.playlistName], p[Keys.playlistSource], p[Keys.playlistIsFile], p[Keys.playlistKind], p[Keys.refreshOnStart])
+
+    private data class RawLists(val encrypted: String?, val active: String?, val legacy: RawPlaylist)
+
+    private fun RawLists.decode(): List<PlaylistConfig> {
+        val sealed = encrypted ?: return listOfNotNull(legacy.toPlaylist())
+        val json = runCatching { box.decrypt(sealed) }.getOrNull() ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(json)
+            (0 until array.length()).mapNotNull { i ->
+                val o = array.getJSONObject(i)
+                val id = o.optString("id").takeIf(PlaylistConfig::isId) ?: return@mapNotNull null
+                PlaylistConfig(
+                    name = o.optString("name").ifEmpty { "Listem" },
+                    source = o.optString("source").ifEmpty { return@mapNotNull null },
+                    kind = SourceKind.entries.firstOrNull { it.name == o.optString("kind") } ?: SourceKind.URL,
+                    refreshOnStart = o.optBoolean("refresh", true),
+                    id = id,
+                )
+            }.distinctBy { it.id }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encode(all: List<PlaylistConfig>): String = JSONArray().apply {
+        all.forEach { c ->
+            put(JSONObject().put("id", c.id).put("name", c.name).put("source", c.source).put("kind", c.kind.name).put("refresh", c.refreshOnStart))
+        }
+    }.toString()
 
     private data class RawPlaylist(val name: String?, val encrypted: String?, val isFile: Boolean?, val kind: String?, val refresh: Boolean?)
 

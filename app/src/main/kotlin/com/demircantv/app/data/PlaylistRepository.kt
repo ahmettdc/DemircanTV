@@ -12,6 +12,7 @@ import com.demircantv.core.library.BuildStep
 import com.demircantv.core.library.ImportStats
 import com.demircantv.core.library.CategoryEdits
 import com.demircantv.core.library.Library
+import com.demircantv.core.library.ParentalLock
 import com.demircantv.core.library.LibraryBuilder
 import com.demircantv.core.m3u.M3uParser
 import com.demircantv.core.m3u.Playlist
@@ -61,8 +62,11 @@ class PlaylistRepository(
     private val userAgent: String,
 ) {
     private val _library = MutableStateFlow<Library?>(null)
-    /** The list as built, with the user's category edits on its channels (see [categories]). */
+    /** The list as shown: with the user's category edits, without what the parental lock hides (see [hidden]). */
     val library: StateFlow<Library?> = _library.asStateFlow()
+    private val _full = MutableStateFlow<Library?>(null)
+    /** The list with the category edits and nothing hidden, for Settings. */
+    val fullLibrary: StateFlow<Library?> = _full.asStateFlow()
     /** The list as built, before the category edits. */
     @Volatile private var base: Library? = null
 
@@ -70,10 +74,23 @@ class PlaylistRepository(
     @Volatile var categories: CategoryEdits = CategoryEdits()
         private set
 
+    /** Locked categories left out of [library] while the PIN has not been given. */
+    @Volatile var hidden: Set<String> = emptySet()
+        private set
+
     @Synchronized
     private fun publish(lib: Library) {
         base = lib
-        _library.value = lib.copy(channels = categories.apply(lib.channels))
+        val full = lib.copy(channels = categories.apply(lib.channels))
+        _full.value = full
+        _library.value = ParentalLock.hide(full, hidden)
+    }
+
+    @Synchronized
+    fun applyHidden(new: Set<String>) {
+        if (new == hidden) return
+        hidden = new
+        base?.let(::publish)
     }
 
     /** Uses new category edits on the library on screen at once. */
@@ -93,10 +110,29 @@ class PlaylistRepository(
 
     private val mutex = Mutex()
     private val api = XtreamApi(http, userAgent)
-    private val cacheFile: File get() = File(context.filesDir, "playlist.m3u")
-    private val xtreamDir: File get() = File(context.filesDir, "xtream")
+    /** Where a list's saved copy is: the first list where it always was, each added one in a folder of its own. */
+    private fun dirOf(config: PlaylistConfig): File =
+        if (config.id == PlaylistConfig.MAIN_ID || !PlaylistConfig.isId(config.id)) context.filesDir
+        else File(context.filesDir, "lists/${config.id}").apply { mkdirs() }
+
+    private fun cacheFileOf(config: PlaylistConfig) = File(dirOf(config), "playlist.m3u")
+    private fun xtreamDirOf(config: PlaylistConfig) = File(dirOf(config), "xtream")
     /** Which list the saved copy belongs to (a hash, no address), so another list's copy is never used. */
-    private val sourceFile: File get() = File(context.filesDir, "playlist.source")
+    private fun sourceFileOf(config: PlaylistConfig) = File(dirOf(config), "playlist.source")
+
+    /** Removes a deleted list's saved copy (never the one on screen). */
+    suspend fun deleteCache(config: PlaylistConfig) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (shown?.id == config.id) return@withLock
+            if (dirOf(config) == context.filesDir) {
+                cacheFileOf(config).delete()
+                xtreamDirOf(config).deleteRecursively()
+                sourceFileOf(config).delete()
+            } else {
+                dirOf(config).deleteRecursively()
+            }
+        }
+    }
 
     /** Group types and split sources the user chose: every build uses them (see [applyChoices]). */
     @Volatile var choices: LibraryChoices = LibraryChoices()
@@ -112,7 +148,7 @@ class PlaylistRepository(
 
     /** Copies saved before version 0.1.17 have no fingerprint: they are taken as the saved list's. */
     private fun cacheBelongsTo(config: PlaylistConfig): Boolean =
-        !sourceFile.isFile || sourceFile.readText().trim() == fingerprint(config)
+        sourceFileOf(config).let { !it.isFile || it.readText().trim() == fingerprint(config) }
 
     private fun report(state: ImportState) {
         if (runningGeneration == generation.get()) _importState.value = state
@@ -133,7 +169,10 @@ class PlaylistRepository(
     suspend fun loadCached(config: PlaylistConfig): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (!cacheBelongsTo(config)) return@withLock false
+            if (shown?.id != config.id) _account.value = null // another list's account status
             val xtream = config.xtream
+            val xtreamDir = xtreamDirOf(config)
+            val cacheFile = cacheFileOf(config)
             if (xtream != null) {
                 if (!File(xtreamDir, LIVE_STREAMS).isFile) return@withLock false
                 return@withLock runCatching { publish(buildXtreamLibrary(xtream, xtreamDir, report = false)) }
@@ -156,8 +195,8 @@ class PlaylistRepository(
             val config = shown ?: return@withLock
             runCatching {
                 val xtream = config.xtream
-                val built = if (xtream != null) buildXtreamLibrary(xtream, xtreamDir, report = false) else buildLibrary(cacheFile, report = false)
-                val opened = _library.value?.series?.filter { it.episodes.isNotEmpty() && it.xtreamId != null }?.associateBy { it.id }.orEmpty()
+                val built = if (xtream != null) buildXtreamLibrary(xtream, xtreamDirOf(config), report = false) else buildLibrary(cacheFileOf(config), report = false)
+                val opened = _full.value?.series?.filter { it.episodes.isNotEmpty() && it.xtreamId != null }?.associateBy { it.id }.orEmpty()
                 publish(if (opened.isEmpty()) built else built.copy(series = built.series.map { s -> opened[s.id]?.let { s.copy(episodes = it.episodes) } ?: s }))
             }
         }
@@ -215,6 +254,9 @@ class PlaylistRepository(
 
     private fun refreshM3u(config: PlaylistConfig, gen: Int): Library {
         val part = File(context.filesDir, M3U_PART)
+        val cacheFile = cacheFileOf(config)
+        val xtreamDir = xtreamDirOf(config)
+        val sourceFile = sourceFileOf(config)
         report(ImportState.Running(ImportStep.DOWNLOAD))
         if (config.isFile) copyFromFile(config.source.toUri(), part) else download(config.source, part)
         val library = buildLibrary(part, report = true)
@@ -236,6 +278,9 @@ class PlaylistRepository(
      */
     private fun refreshXtream(config: PlaylistConfig, account: XtreamAccount, gen: Int): Library {
         val part = File(context.filesDir, XTREAM_PART)
+        val cacheFile = cacheFileOf(config)
+        val xtreamDir = xtreamDirOf(config)
+        val sourceFile = sourceFileOf(config)
         val sameList = xtreamDir.isDirectory && cacheBelongsTo(config)
         report(ImportState.Running(ImportStep.DOWNLOAD, "Hesap doğrulanıyor"))
         val info = api.login(account)
@@ -271,7 +316,7 @@ class PlaylistRepository(
         sourceFile.writeText(fingerprint(config))
         _account.value = info
         // Episodes already opened in this session stay.
-        val opened = if (sameList) _library.value?.series?.filter { it.episodes.isNotEmpty() }?.associateBy { it.id }.orEmpty() else emptyMap()
+        val opened = if (sameList && shown?.id == config.id) _full.value?.series?.filter { it.episodes.isNotEmpty() }?.associateBy { it.id }.orEmpty() else emptyMap()
         return if (opened.isEmpty()) built else built.copy(series = built.series.map { s -> opened[s.id]?.let { s.copy(episodes = it.episodes) } ?: s })
     }
 
@@ -310,7 +355,7 @@ class PlaylistRepository(
 
     /** Fetches an Xtream series' episodes and puts them into the library. */
     suspend fun loadEpisodes(account: XtreamAccount, seriesId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val current = _library.value?.series?.firstOrNull { it.id == seriesId }
+        val current = _full.value?.series?.firstOrNull { it.id == seriesId }
         val remoteId = current?.xtreamId ?: return@withContext Result.failure(IOException("Dizi bulunamadı."))
         try {
             val episodes = XtreamParser.episodes(api.text(account.action("get_series_info", "series_id" to remoteId)), account)

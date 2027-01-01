@@ -63,6 +63,7 @@ fun TabletApp(vm: MainViewModel) {
     ChannelOptions(vm)
     SourcePicker(vm)
     TracksDialog(vm)
+    PinDialog(vm) // last: over whichever dialog asked for it
 }
 
 private val Screen.key: String

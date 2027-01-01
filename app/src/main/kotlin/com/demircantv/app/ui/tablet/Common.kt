@@ -145,7 +145,8 @@ fun ChannelLogo(name: String, logo: String?, size: Dp = 44.dp) {
 }
 
 fun initials(name: String): String {
-    val words = name.split(' ').filter { it.isNotBlank() }
+    // Letters and digits only: "E⚽" came from an emoji in the name.
+    val words = name.split(' ', '-', '_', '|', '.').map { w -> w.filter(Char::isLetterOrDigit) }.filter { it.isNotEmpty() }
     return when {
         words.isEmpty() -> "?"
         words.size == 1 -> words[0].take(2).uppercase()

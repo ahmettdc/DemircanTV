@@ -157,9 +157,11 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     val look by vm.lookPrefs.collectAsStateWithLifecycle()
     val cats by vm.categories.collectAsStateWithLifecycle()
-    val custom = cats?.custom.orEmpty()
+    val parental by vm.parental.collectAsStateWithLifecycle()
+    val hidden = vm.hiddenCategories(parental)
+    val custom = cats?.custom.orEmpty().filterNot { it in hidden }
     var query by rememberSaveable { mutableStateOf("") }
-    val group = vm.liveGroup
+    val group = vm.liveGroup?.takeUnless { it in hidden }
 
     val numbers = remember(lib) { lib.channels.withIndex().associate { it.value.id to it.index + 1 } }
     val chips = remember(lib, favorites, custom) { liveChips(lib, favorites, custom) }
@@ -193,6 +195,7 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
                         onPlay = { vm.playChannel(ch) },
                         onFavorite = { vm.toggleFavorite(ch.id) },
                         onLongPress = { vm.openChannelOptions(ch.id) },
+                        locked = parental.active && vm.isLocked(ch),
                     )
                 }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -244,6 +247,8 @@ internal fun ChannelRow(
     onFavorite: (() -> Unit)?,
     /** A long press: the channel's options (categories, sources). */
     onLongPress: (() -> Unit)? = null,
+    /** In a category the parental lock closes: playing asks for the PIN. */
+    locked: Boolean = false,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -265,6 +270,7 @@ internal fun ChannelRow(
             val sub = if (channel.sources.size > 1) "${channel.group} · ${channel.sources.size} kaynak" else channel.group
             Text(sub, color = Dtv.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (locked) Icon(painterResource(R.drawable.ic_lock), contentDescription = "Kilitli", tint = Dtv.Muted, modifier = Modifier.padding(horizontal = 6.dp).size(20.dp))
         if (onFavorite != null) {
             IconButton(onClick = onFavorite, modifier = Modifier.size(56.dp)) {
                 Icon(

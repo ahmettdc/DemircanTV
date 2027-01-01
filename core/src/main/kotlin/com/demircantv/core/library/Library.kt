@@ -89,7 +89,6 @@ enum class BuildStep { CLASSIFY, MERGE, SERIES }
 /** Turns a parsed playlist into channels, films and series. */
 object LibraryBuilder {
 
-    private val YEAR = Regex("""\s*[(\[]?((?:19|20)\d{2})[)\]]?\s*$""")
 
     fun build(
         playlist: Playlist,
@@ -146,13 +145,11 @@ object LibraryBuilder {
     private fun source(e: M3uEntry) = Source(e.url, Quality.UNKNOWN, e.title, e.userAgent, e.referrer)
 
     private fun toMovie(e: M3uEntry): Movie {
-        val m = YEAR.find(e.title)
-        val year = m?.groupValues?.get(1)?.toIntOrNull()
-        val title = (if (m != null) e.title.substring(0, m.range.first) else e.title).trim().ifEmpty { e.title.trim() }
+        val (title, year) = TitleYear.split(e.title)
         return Movie(
             id = "mv:" + SourceKey.of(e.url),
             title = title,
-            year = if (title == e.title.trim()) null else year,
+            year = year,
             group = ContentClassifier.groupOf(e),
             poster = e.logo,
             source = source(e),

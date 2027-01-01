@@ -2,6 +2,7 @@ package com.demircantv.app.ui.tablet
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -88,6 +89,16 @@ fun TestDialog(vm: MainViewModel) {
                     enabled = current.lines.isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
                 ) { Text("Kopyala", fontWeight = FontWeight.ExtraBold) }
+                OutlinedButton(
+                    onClick = {
+                        val send = Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "DemircanTV bağlantı testi")
+                            .putExtra(Intent.EXTRA_TEXT, current.lines.joinToString("\n"))
+                        runCatching { context.startActivity(Intent.createChooser(send, "Raporu paylaş")) }
+                    },
+                    enabled = current.lines.isNotEmpty() && !current.running,
+                ) { Text("Paylaş") }
                 OutlinedButton(onClick = vm::closeTest) { Text(if (current.running) "Durdur" else "Kapat") }
             }
         }

@@ -312,7 +312,7 @@ private fun ChannelPickerDialog(vm: MainViewModel, lib: Library, category: Strin
 
 /** A row that ticks or unticks as a whole (one target, one announcement). */
 @Composable
-private fun CheckRow(checked: Boolean, onToggle: (Boolean) -> Unit, content: @Composable RowScope.() -> Unit) {
+internal fun CheckRow(checked: Boolean, onToggle: (Boolean) -> Unit, content: @Composable RowScope.() -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -372,7 +372,9 @@ fun ChannelOptions(vm: MainViewModel) {
                 OptionRow(if (fav) R.drawable.ic_star else R.drawable.ic_star_outline, if (fav) "Favorilerden çıkar" else "Favorilere ekle") {
                     vm.toggleFavorite(channel.id)
                 }
-                OptionRow(R.drawable.ic_label, "Kategoriler", "Başka kategoride de göster ya da çıkar") { page = 1 }
+                OptionRow(R.drawable.ic_label, "Kategoriler", "Başka kategoride de göster ya da çıkar") {
+                    if (vm.categoriesGuarded) vm.requirePin("Kategorileri değiştirmek için PIN gir.") { page = 1 } else page = 1
+                }
                 if (channel.sources.size > 1) {
                     OptionRow(R.drawable.ic_layers, "Kaynaklar", "${channel.sources.size} kaynak · sırası, ayrı kanal yapma") {
                         vm.closeChannelOptions()

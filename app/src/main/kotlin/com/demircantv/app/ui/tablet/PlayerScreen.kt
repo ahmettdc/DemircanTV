@@ -524,8 +524,10 @@ private fun ChannelDrawer(vm: MainViewModel, onClose: () -> Unit) {
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     val lib = library ?: return
     val cats by vm.categories.collectAsStateWithLifecycle()
-    val custom = cats?.custom.orEmpty()
-    var group by rememberSaveable { mutableStateOf(vm.liveGroup) }
+    val parental by vm.parental.collectAsStateWithLifecycle()
+    val hidden = vm.hiddenCategories(parental)
+    val custom = cats?.custom.orEmpty().filterNot { it in hidden }
+    var group by rememberSaveable { mutableStateOf(vm.liveGroup?.takeUnless { it in hidden }) }
     val chips = remember(lib, favorites, custom) { liveChips(lib, favorites, custom) }
     val channels = remember(lib, group, favorites) { lib.channels.filter { inLiveGroup(it, group, favorites) } }
     val numbers = remember(lib) { lib.channels.withIndex().associate { it.value.id to it.index + 1 } }
@@ -562,6 +564,7 @@ private fun ChannelDrawer(vm: MainViewModel, onClose: () -> Unit) {
                         onPlay = { vm.playFromDrawer(ch, group, channels) },
                         onFavorite = null,
                         onLongPress = { vm.openChannelOptions(ch.id) },
+                        locked = parental.active && vm.isLocked(ch),
                     )
                 }
                 if (channels.isEmpty()) item { EmptyNote(if (group == MainViewModel.FAVORITES_GROUP) "Henüz favori yok." else "Bu kategoride kanal yok.") }

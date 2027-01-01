@@ -43,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,10 +63,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.demircantv.app.ui.MainViewModel
 import com.demircantv.app.ui.theme.Dtv
 
-/** Screen 25: first launch and adding a list. */
+/** Screen 25: first launch, adding a list and changing one. */
 @Composable
 fun OnboardingScreen(vm: MainViewModel) {
-    val existing by vm.playlist.collectAsStateWithLifecycle()
+    // A new form each time it is opened: the fields of the last list added or changed must not come back.
+    key(vm.formSession) { OnboardingForm(vm) }
+}
+
+@Composable
+private fun OnboardingForm(vm: MainViewModel) {
+    // The list being changed; a new list starts empty.
+    val existing = vm.editingList
+    val lists by vm.playlists.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val saved = existing?.xtream
@@ -78,7 +87,7 @@ fun OnboardingScreen(vm: MainViewModel) {
             },
         )
     }
-    var name by rememberSaveable { mutableStateOf(existing?.name ?: "Ev listesi") }
+    var name by rememberSaveable { mutableStateOf(existing?.name ?: if (lists.isEmpty()) "Ev listesi" else "Liste ${lists.size + 1}") }
     var url by rememberSaveable { mutableStateOf(existing?.takeIf { it.kind == SourceKind.URL }?.source ?: "") }
     var server by rememberSaveable { mutableStateOf(saved?.server ?: "") }
     var user by rememberSaveable { mutableStateOf(saved?.user ?: "") }
@@ -130,7 +139,7 @@ fun OnboardingScreen(vm: MainViewModel) {
                     .padding(28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Liste ekle", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                Text(if (existing != null) "Listeyi düzenle" else "Liste ekle", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
                 Segmented(
                     labels = listOf("Bağlantı", "Dosyadan", "Xtream"),
                     selected = mode,

@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -61,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.demircantv.app.BuildConfig
 import com.demircantv.app.R
 import com.demircantv.app.data.ImportState
+import com.demircantv.app.data.PlaylistConfig
 import com.demircantv.app.data.SourceKind
 import com.demircantv.app.data.Updater
 import com.demircantv.app.data.XtreamInfo
@@ -74,7 +76,10 @@ import java.util.Locale
 
 /** Screen 17: the sections on the left, the chosen one on the right (one after the other when narrow). */
 @Composable
-fun SettingsScreen(vm: MainViewModel, lib: Library, modifier: Modifier) {
+fun SettingsScreen(vm: MainViewModel, shown: Library, modifier: Modifier) {
+    // Everything, with what the parental lock hides from the lists too.
+    val full by vm.fullLibrary.collectAsStateWithLifecycle()
+    val lib = full ?: shown
     BoxWithConstraints(modifier.fillMaxHeight()) {
         val wide = maxWidth >= 840.dp
         val section = vm.settingsSection
@@ -134,6 +139,18 @@ private fun SectionList(vm: MainViewModel, selected: SettingsSection?, modifier:
 
 @Composable
 private fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, back: (() -> Unit)?, modifier: Modifier) {
+    val parental by vm.parental.collectAsStateWithLifecycle()
+    if (section == SettingsSection.GROUPS && parental.active && vm.categoriesGuarded) {
+        Column(modifier.padding(horizontal = 24.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            SectionTitle(section.title, back)
+            Card {
+                Text("Ebeveyn kilidi açık", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("Kategori değiştirmek bir kanalı kilitten çıkarabilir; önce PIN gir.", color = Dtv.Muted, fontSize = 15.sp)
+                OutlinedButton(onClick = { vm.requirePin("Kategorileri değiştirmek için PIN gir.") {} }) { Text("PIN gir") }
+            }
+        }
+        return
+    }
     if (section == SettingsSection.GROUPS) {
         CategoriesSection(vm, lib, back, modifier)
         return
@@ -146,6 +163,7 @@ private fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, b
         when (section) {
             SettingsSection.LISTS -> ListsSection(vm, lib)
             SettingsSection.PLAYER -> PlayerSection(vm)
+            SettingsSection.PARENTAL -> ParentalSection(vm, lib)
             SettingsSection.LOOK -> LookSection(vm)
             SettingsSection.SYNC -> Card {
                 Text("TV ile eşitleme", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -183,43 +201,122 @@ internal fun SectionTitle(title: String, back: (() -> Unit)?) {
 @Composable
 private fun ListsSection(vm: MainViewModel, lib: Library) {
     val playlist by vm.playlist.collectAsStateWithLifecycle()
+    val lists by vm.playlists.collectAsStateWithLifecycle()
     val account by vm.account.collectAsStateWithLifecycle()
     val importState by vm.importState.collectAsStateWithLifecycle()
-    Card {
-        Text(playlist?.name ?: "Liste yok", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-        val st = lib.stats
-        Text("${st.channels} kanal · ${st.movies} film · ${st.series} dizi · ${st.mergedChannels} kanal birleşti", color = Dtv.Muted, fontSize = 15.sp)
-        playlist?.let {
-            when (it.kind) {
-                SourceKind.FILE -> "Cihazdaki dosya"
-                SourceKind.XTREAM -> "Xtream · ${hostOf(it.source)}"
-                SourceKind.URL -> hostOf(it.source)
+    var deleting by remember { mutableStateOf<PlaylistConfig?>(null) }
+    // The one in use first, then the others in the order they were added.
+    val ordered = lists.sortedByDescending { it.id == playlist?.id }
+    ordered.forEach { config ->
+        val active = config.id == playlist?.id
+        Card {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(
+                    Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.08f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(if (config.kind == SourceKind.XTREAM) "XC" else "M3U", color = Dtv.TextSoft, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(config.name, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (active && lists.size > 1) {
+                            Text(
+                                "Etkin",
+                                color = Color(0xFF7FD39A),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0x2E2FA84F)).padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (active) {
+                        val st = lib.stats
+                        Text("${st.channels} kanal · ${st.movies} film · ${st.series} dizi · ${st.mergedChannels} kanal birleşti", color = Dtv.Muted, fontSize = 15.sp)
+                    }
+                    Text(
+                        when (config.kind) {
+                            SourceKind.FILE -> "Cihazdaki dosya"
+                            SourceKind.XTREAM -> "Xtream · ${hostOf(config.source)}"
+                            SourceKind.URL -> hostOf(config.source)
+                        },
+                        color = Dtv.Muted,
+                        fontSize = 14.sp,
+                    )
+                }
             }
-        }?.let { Text(it, color = Dtv.Muted, fontSize = 14.sp) }
-        account?.let { Text(accountText(it), color = Dtv.TextSoft, fontSize = 14.sp) }
-        // The last refresh's outcome: a failed one keeps the saved list, and says why.
-        when (val s = importState) {
-            is ImportState.Running -> Text("Yenileniyor: ${s.step.title.lowercase()}", color = Dtv.Muted, fontSize = 14.sp)
-            is ImportState.Failed -> Text("Son yenileme olmadı: ${s.message} Son kayıtlı liste kullanılıyor.", color = Dtv.AccentText, fontSize = 14.sp)
-            else -> Unit
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = vm::refreshNow) {
-                Icon(painterResource(R.drawable.ic_refresh), null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Şimdi yenile")
+            if (active) {
+                account?.let { Text(accountText(it), color = Dtv.TextSoft, fontSize = 14.sp) }
+                // The last refresh's outcome: a failed one keeps the saved list, and says why.
+                when (val s = importState) {
+                    is ImportState.Running -> Text("Yenileniyor: ${s.step.title.lowercase()}", color = Dtv.Muted, fontSize = 14.sp)
+                    is ImportState.Failed -> Text("Son yenileme olmadı: ${s.message} Son kayıtlı liste kullanılıyor.", color = Dtv.AccentText, fontSize = 14.sp)
+                    else -> Unit
+                }
             }
-            OutlinedButton(onClick = vm::changePlaylist) { Text("Listeyi değiştir") }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (active) {
+                    OutlinedButton(onClick = vm::refreshNow) {
+                        Icon(painterResource(R.drawable.ic_refresh), null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Şimdi yenile")
+                    }
+                    OutlinedButton(onClick = vm::changePlaylist) { Text("Düzenle") }
+                } else {
+                    Button(
+                        onClick = { vm.switchPlaylist(config.id) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
+                    ) { Text("Bu listeye geç", fontWeight = FontWeight.ExtraBold) }
+                }
+                if (lists.size > 1) {
+                    OutlinedButton(onClick = { deleting = config }) { Text("Sil", color = Dtv.AccentText) }
+                }
+            }
         }
+    }
+    Row(
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Dtv.Panel.copy(alpha = 0.5f))
+            .clickable(role = Role.Button, onClick = vm::addPlaylist),
+    ) {
+        Text("+ Liste ekle", color = Dtv.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+    }
+    if (lists.size > 1) {
+        Text(
+            "Bir anda bir liste kullanılır. Favoriler, kategoriler ve kilitler bütün listelerde geçerli; aynı kanal adı her listede aynı kanaldır.",
+            color = Dtv.Muted,
+            fontSize = 14.sp,
+        )
     }
     playlist?.let { config ->
         Card {
             SwitchRow(
                 "Her açılışta güncelle",
-                "Liste her açılışta yeniden indirilir. Kategorilerin ve gizlediğin gruplar korunur.",
+                "Etkin liste her açılışta yeniden indirilir. Kategorilerin ve gizlediğin gruplar korunur.",
                 config.refreshOnStart,
             ) { vm.setRefreshOnStart(it) }
         }
+    }
+    deleting?.let { config ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            containerColor = Dtv.Panel,
+            title = { Text("“${config.name}” silinsin mi?", color = Color.White, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    if (config.id == playlist?.id) "Adresi ve bu cihazdaki kopyası silinir; diğer listeye geçilir."
+                    else "Adresi ve bu cihazdaki kopyası silinir.",
+                    color = Dtv.TextSoft,
+                )
+            },
+            confirmButton = { TextButton(onClick = { vm.deletePlaylist(config.id); deleting = null }) { Text("Sil") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Vazgeç") } },
+        )
     }
     val choices by vm.choices.collectAsStateWithLifecycle()
     if (choices.splitKeys.isNotEmpty()) {

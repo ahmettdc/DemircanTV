@@ -10,6 +10,7 @@ import android.provider.OpenableColumns
 import android.net.Uri
 import android.app.Application
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -19,6 +20,10 @@ import com.demircantv.app.data.LookPrefs
 import com.demircantv.app.data.PlayerPrefs
 import com.demircantv.app.data.Updater
 import com.demircantv.core.library.CategoryEdits
+import com.demircantv.core.library.ParentalLock
+import com.demircantv.core.library.PinCode
+import com.demircantv.app.data.ParentalPrefs
+import kotlinx.coroutines.flow.combine
 import com.demircantv.core.merge.SourceOrder
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
@@ -65,9 +70,10 @@ enum class HomeTab { LIVE, MOVIES, SERIES, SETTINGS }
 
 /** The parts of Settings (screen 17), in the order of its side list. */
 enum class SettingsSection(val title: String, val subtitle: String) {
-    LISTS("Listeler", "Liste adresi, yenileme"),
+    LISTS("Listeler", "Listeler, yenileme"),
     GROUPS("Kategoriler", "Kendi kategorilerin, gizleme"),
     PLAYER("Oynatıcı", "Devam, kaynak geçişi, kare hızı"),
+    PARENTAL("Ebeveyn kilidi", "PIN ile kategori kilitle"),
     LOOK("Görünüm", "Kanal numaraları, liste yoğunluğu"),
     SYNC("Eşitleme", "TV ile · 2. aşama"),
     ABOUT("Hakkında", "Sürüm ve otomatik güncelleme"),
@@ -115,11 +121,38 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         _test.value = null
     }
 
+    /** What the lists show: without what the parental lock hides while the PIN has not been given. */
     val library: StateFlow<Library?> = repo.library
+    /** Everything, for Settings. */
+    val fullLibrary: StateFlow<Library?> = repo.fullLibrary
     val importState: StateFlow<ImportState> = repo.importState
     val account: StateFlow<XtreamInfo?> = repo.account
+    /** The list in use. */
     val playlist: StateFlow<PlaylistConfig?> =
         settings.playlist.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    /** Every saved list (Settings › Listeler). */
+    val playlists: StateFlow<List<PlaylistConfig>> =
+        settings.playlists.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val _parental = MutableStateFlow(ParentalPrefs())
+    /** Set from the settings before the saved list opens, so the last channel cannot start unasked. */
+    val parental: StateFlow<ParentalPrefs> = _parental.asStateFlow()
+
+    /** The PIN was given in this session: nothing is locked until the app leaves the screen or "Şimdi kilitle". */
+    private val unlockedState = mutableStateOf(false)
+    private val unlockedFlow = MutableStateFlow(false)
+    var unlocked: Boolean
+        get() = unlockedState.value
+        private set(value) {
+            unlockedState.value = value
+            unlockedFlow.value = value
+        }
+
+    /** What waits for the PIN; null when no PIN is asked for. */
+    data class PinRequest(val message: String, val onSuccess: () -> Unit)
+
+    var pinRequest by mutableStateOf<PinRequest?>(null)
+        private set
+
     val favorites: StateFlow<Set<String>> =
         settings.favorites.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
     /** Channel id → its sources' keys in the order the user set (see [SourceKey], [SourceOrder]). */
@@ -188,8 +221,16 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             }
         }
         viewModelScope.launch {
+            // Hidden locked categories follow the settings and the PIN given in this session.
+            settings.parental.collect { _parental.value = it }
+        }
+        viewModelScope.launch {
+            combine(parental, unlockedFlow) { p, open -> hiddenBy(p, open) }.collect { repo.applyHidden(it) }
+        }
+        viewModelScope.launch {
             repo.choices = settings.choices.first()
             settings.categories.first().let { repo.applyCategories(it); edits.value = it }
+            settings.parental.first().let { _parental.value = it; repo.applyHidden(hiddenBy(it, unlocked)) }
             val config = settings.playlist.first()
             when {
                 config == null -> screen = Screen.Onboarding
@@ -213,7 +254,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     private fun restoreAfterRestart(): Boolean {
         val lib = library.value ?: return false
         saved.get<String>(KEY_EPISODE)?.split('\t')?.takeIf { it.size == 2 }?.let { (seriesId, episodeId) ->
-            val series = lib.series.firstOrNull { it.id == seriesId }
+            val series = lib.series.firstOrNull { it.id == seriesId }?.takeUnless(::isLocked)
             val episode = series?.episodes?.firstOrNull { it.id == episodeId }
             if (series != null && episode != null) {
                 playEpisode(series, episode)
@@ -221,13 +262,13 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             }
         }
         saved.get<String>(KEY_MOVIE)?.let { id ->
-            lib.movies.firstOrNull { it.id == id }?.let {
+            lib.movies.firstOrNull { it.id == id }?.takeUnless(::isLocked)?.let {
                 playMovie(it)
                 return true
             }
         }
         saved.get<String>(KEY_SERIES)?.let { id ->
-            lib.series.firstOrNull { it.id == id }?.let {
+            lib.series.firstOrNull { it.id == id }?.takeUnless(::isLocked)?.let {
                 openSeries(it)
                 return true
             }
@@ -248,10 +289,19 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         savePlaylist(name, account.apiUrl, SourceKind.XTREAM, refreshOnStart)
     }
 
+    /** The list the form (screen 25) changes; null: it adds a new list. */
+    var editingList by mutableStateOf<PlaylistConfig?>(null)
+        private set
+
+    /** Counts the times the form was opened: each opening starts with fresh fields. */
+    var formSession by mutableIntStateOf(0)
+        private set
+
     fun savePlaylist(name: String, source: String, kind: SourceKind, refreshOnStart: Boolean) {
-        val config = PlaylistConfig(name.trim().ifEmpty { "Listem" }, source.trim(), kind, refreshOnStart)
+        val id = editingList?.id ?: if (playlists.value.isEmpty()) PlaylistConfig.MAIN_ID else PlaylistConfig.newId()
+        val config = PlaylistConfig(name.trim().ifEmpty { "Listem" }, source.trim(), kind, refreshOnStart, id)
         val old = playlist.value
-        if (old != null && (old.source != config.source || old.kind != config.kind)) {
+        if (old != null && (old.id != config.id || old.source != config.source || old.kind != config.kind)) {
             if (previousConfig == null) previousConfig = old
             // The old list's stream must not keep playing (and holding a connection) under the new list.
             stopPlayback()
@@ -290,15 +340,63 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         if (currentChannelId == null) viewModelScope.launch { resumeLastChannel() }
     }
 
+    /** Changes the address or login of the list in use. */
     fun changePlaylist() {
+        editingList = playlist.value
+        formSession++
         stopPlayback() // the form has no player: the stream must not play on unseen
         screen = Screen.Onboarding
+    }
+
+    /** "+ Liste ekle": a new list next to the others; it becomes the one in use. */
+    fun addPlaylist() {
+        editingList = null
+        formSession++
+        stopPlayback()
+        screen = Screen.Onboarding
+    }
+
+    /** Uses another saved list: its saved copy at once, or a download when it has none. */
+    fun switchPlaylist(id: String) {
+        val target = playlists.value.firstOrNull { it.id == id } ?: return
+        if (playlist.value?.id == id) return
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch { activate(target, keepPrevious = true) }
+    }
+
+    fun deletePlaylist(id: String) {
+        val lists = playlists.value
+        val gone = lists.firstOrNull { it.id == id } ?: return
+        if (lists.size <= 1) return // "Listeyi değiştir" instead: the app needs a list
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            if (playlist.value?.id == id) activate(lists.first { it.id != id }, keepPrevious = false)
+            settings.deletePlaylist(id)
+            repo.deleteCache(gone)
+        }
+    }
+
+    private suspend fun activate(target: PlaylistConfig, keepPrevious: Boolean) {
+        val old = playlist.value
+        stopPlayback()
+        liveGroup = null // another list's groups
+        previousConfig = if (keepPrevious) previousConfig ?: old else null
+        settings.setActivePlaylist(target.id)
+        if (repo.loadCached(target)) {
+            previousConfig = null
+            screen = Screen.Home
+            resumeLastChannel()
+            if (target.refreshOnStart) repo.refresh(target)
+        } else {
+            screen = Screen.Import
+            if (repo.refresh(target)) previousConfig = null
+        }
     }
 
     // ---------------------------------------------------------------- playback
 
     fun playChannel(channel: Channel, fullscreen: Boolean = false) {
-        playChannel(channel, sourceOrder.value, fullscreen)
+        guard(isLocked(channel), channel.name) { playChannel(channel, sourceOrder.value, fullscreen) }
     }
 
     private fun playChannel(channel: Channel, order: Map<String, List<String>>, fullscreen: Boolean) {
@@ -490,13 +588,22 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     fun renameCategory(old: String, new: String): Boolean {
         val at = edits.value?.custom?.indexOf(old) ?: -1
         val done = editCategories { it.rename(old, new, takenNames()) }
-        if (done && liveGroup == old) liveGroup = edits.value?.custom?.getOrNull(at)
+        val renamed = edits.value?.custom?.getOrNull(at)
+        if (done && liveGroup == old) liveGroup = renamed
+        // A locked category stays locked under its new name.
+        if (done && renamed != null && old in parental.value.locked) {
+            viewModelScope.launch {
+                settings.setLocked(old, false)
+                settings.setLocked(renamed, true)
+            }
+        }
         return done
     }
 
     fun deleteCategory(name: String) {
         editCategories { it.delete(name) }
         if (liveGroup == name) liveGroup = null
+        if (name in parental.value.locked) viewModelScope.launch { settings.setLocked(name, false) }
     }
 
     fun moveCategory(name: String, delta: Int) {
@@ -521,11 +628,17 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     }
 
     fun playMovie(movie: Movie) {
-        playVod(movie.id, movie.title, movie.source)
-        saved[KEY_MOVIE] = movie.id
+        guard(isLocked(movie), movie.title) {
+            playVod(movie.id, movie.title, movie.source)
+            saved[KEY_MOVIE] = movie.id
+        }
     }
 
     fun playEpisode(series: Series, episode: Episode) {
+        guard(isLocked(series), series.title) { startEpisode(series, episode) }
+    }
+
+    private fun startEpisode(series: Series, episode: Episode) {
         playVod(episode.id, "${series.title} · S${episode.season} B${episode.number}", episode.source)
         currentEpisode = series.id to episode.id
         saved[KEY_EPISODE] = "${series.id}\t${episode.id}"
@@ -592,7 +705,11 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         }
         val order = shown ?: channels
         val i = order.indexOfFirst { it.id == currentChannelId }
-        val next = if (i < 0) order.first() else order[(i + delta).mod(order.size)]
+        // Locked channels are passed over while the PIN has not been given.
+        val next = (1..order.size).asSequence()
+            .map { step -> if (i < 0) order[(step - 1).mod(order.size)] else order[(i + delta * step).mod(order.size)] }
+            .firstOrNull { !isLocked(it) } ?: return
+        if (next.id == currentChannelId) return // every other channel is locked
         playChannel(next)
     }
 
@@ -629,6 +746,10 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     }
 
     fun openSeries(series: Series) {
+        guard(isLocked(series), series.title) { showSeries(series) }
+    }
+
+    private fun showSeries(series: Series) {
         screen = Screen.SeriesDetail(series.id)
         saved[KEY_SERIES] = series.id
         if (series.xtreamId != null && series.episodes.isEmpty()) loadEpisodes(series.id)
@@ -680,6 +801,11 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     /** The app left the screen: live streams stop (no hidden sound, no held connection), films pause. */
     fun onBackground() {
+        if (unlocked) {
+            unlocked = false // the lock closes again when the app leaves the screen
+            closeLocked()
+        }
+        pinRequest = null
         saveProgress()
         val idle = !player.ui.value.active
         player.onAppStop()
@@ -691,6 +817,105 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     fun onForeground() {
         updater.foreground = true
         player.onAppStart()
+    }
+
+    // ---------------------------------------------------------------- parental lock
+
+    private fun hiddenBy(p: ParentalPrefs, open: Boolean): Set<String> =
+        if (p.active && p.hideLocked && !open) p.locked else emptySet()
+
+    /** Categories not listed at all just now (own categories' chips too). */
+    fun hiddenCategories(p: ParentalPrefs): Set<String> = hiddenBy(p, unlocked)
+
+    private val locks: Set<String> get() = parental.value.let { if (it.active && !unlocked) it.locked else emptySet() }
+
+    fun isLocked(channel: Channel): Boolean = ParentalLock.isLocked(channel, locks)
+    fun isLocked(movie: Movie): Boolean = ParentalLock.isLocked(movie, locks)
+    fun isLocked(series: Series): Boolean = ParentalLock.isLocked(series, locks)
+
+    /** Changing categories could take a channel out of a locked one: it asks for the PIN while locks are on. */
+    val categoriesGuarded: Boolean get() = parental.value.active && !unlocked
+
+    /** A PIN is set and has not been given: Settings that change the locks ask for it. */
+    val needsPin: Boolean get() = parental.value.hasPin && !unlocked
+
+    private fun guard(locked: Boolean, name: String, action: () -> Unit) {
+        if (locked) pinRequest = PinRequest("“$name” kilitli bir kategoride.", action) else action()
+    }
+
+    /** Asks for the PIN (when one is set and not yet given) with [message], then does [action]. */
+    fun requirePin(message: String, action: () -> Unit) {
+        if (needsPin) pinRequest = PinRequest(message, action) else action()
+    }
+
+    enum class PinResult { OPEN, WRONG, WAIT }
+
+    private var wrongPins = 0
+    private var pinBlockedUntil = 0L
+
+    /** After five wrong PINs in a row, none is tried for half a minute. */
+    fun submitPin(pin: String): PinResult {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now < pinBlockedUntil) return PinResult.WAIT
+        if (!PinCode.matches(pin, parental.value.pinHash)) {
+            if (++wrongPins >= MAX_WRONG_PINS) {
+                wrongPins = 0
+                pinBlockedUntil = now + PIN_WAIT_MS
+                return PinResult.WAIT
+            }
+            return PinResult.WRONG
+        }
+        wrongPins = 0
+        unlocked = true
+        val request = pinRequest
+        pinRequest = null
+        request?.onSuccess?.invoke()
+        return PinResult.OPEN
+    }
+
+    fun cancelPin() {
+        pinRequest = null
+    }
+
+    fun lockNow() {
+        unlocked = false
+        closeLocked()
+    }
+
+    /** Locked again: what is playing or open from a locked category stops, or it would go on without the PIN. */
+    private fun closeLocked() {
+        val lib = fullLibrary.value ?: return
+        val channel = currentChannelId?.let { id -> lib.channels.firstOrNull { it.id == id } }
+        val movie = playingVodId?.let { id -> lib.movies.firstOrNull { it.id == id } }
+        val series = (currentEpisode?.first ?: (screen as? Screen.SeriesDetail)?.seriesId)?.let { id -> lib.series.firstOrNull { it.id == id } }
+        val playingLocked = channel?.let(::isLocked) == true || movie?.let(::isLocked) == true || (currentEpisode != null && series?.let(::isLocked) == true)
+        if (playingLocked) stopPlayback()
+        val openLocked = series?.let(::isLocked) == true && screen is Screen.SeriesDetail
+        if ((playingLocked && screen == Screen.Player) || openLocked) {
+            saved.remove<String>(KEY_SERIES)
+            screen = Screen.Home
+        }
+    }
+
+    /** Sets a new PIN (4 digits); false when it is not one. */
+    fun setPin(pin: String): Boolean {
+        if (!PinCode.isValid(pin)) return false
+        unlocked = true
+        viewModelScope.launch { settings.setPin(PinCode.hash(pin)) }
+        return true
+    }
+
+    /** Takes the PIN away, and every lock with it. */
+    fun removePin() {
+        viewModelScope.launch { settings.setPin(null) }
+    }
+
+    fun setLocked(category: String, locked: Boolean) {
+        viewModelScope.launch { settings.setLocked(category, locked) }
+    }
+
+    fun setHideLocked(hide: Boolean) {
+        viewModelScope.launch { settings.setHideLocked(hide) }
     }
 
     // ---------------------------------------------------------------- settings
@@ -762,7 +987,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     private suspend fun resumeLastChannel() {
         val id = settings.lastChannel.first() ?: return
-        val channel = library.value?.channels?.firstOrNull { it.id == id } ?: return
+        val channel = library.value?.channels?.firstOrNull { it.id == id }?.takeUnless(::isLocked) ?: return
         playChannel(channel, settings.sourceOrder.first(), fullscreen = false)
     }
 
@@ -779,6 +1004,8 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         }
 
     companion object {
+        private const val MAX_WRONG_PINS = 5
+        private const val PIN_WAIT_MS = 30_000L
         /** The "Favoriler" chip's key among the group names. */
         const val FAVORITES_GROUP = "\u0000fav"
         private const val UPDATE_EVERY_MS = 20 * 60 * 60 * 1000L

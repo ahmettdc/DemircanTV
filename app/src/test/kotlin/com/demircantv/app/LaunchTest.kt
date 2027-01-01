@@ -2,6 +2,8 @@ package com.demircantv.app
 
 import com.demircantv.app.data.PlaylistConfig
 import com.demircantv.app.data.SourceKind
+import com.demircantv.app.data.ParentalPrefs
+import com.demircantv.app.ui.SettingsSection
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsEnabled
@@ -194,6 +196,127 @@ class LaunchTest {
                     withTimeoutOrNull(5_000) { settings.categories.first { it == CategoryEdits() } }
                 }
             }.apply { start(); join(10_000) }
+        }
+    }
+
+    @Test
+    fun parentalLockAsksForThePinAndCanHide() {
+        waitFor("Liste ekle")
+        loadSample()
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        val editable = SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
+        try {
+            // A PIN, then Haber locked.
+            compose.onNodeWithText("Ayarlar").performClick()
+            compose.onNodeWithText("Ebeveyn kilidi").performClick()
+            waitFor("PIN koy")
+            compose.onNodeWithText("PIN koy").performClick()
+            compose.onNode(hasText("Yeni PIN") and editable).performTextInput("1234")
+            compose.onNode(hasText("Yeni PIN (tekrar)") and editable).performTextInput("1234")
+            compose.onNodeWithText("Kaydet").performClick()
+            compose.waitUntil(10_000) { vm.parental.value.hasPin }
+            waitFor("Kilitli kategoriler · 0")
+            compose.onNodeWithText("Haber").performClick()
+            compose.waitUntil(10_000) { vm.parental.value.locked == setOf("Haber") }
+            shot("17-ebeveyn-kilidi")
+            compose.onNodeWithText("Şimdi kilitle").performClick()
+            waitFor("Değiştirmek için PIN gir.")
+
+            // A Haber channel asks for the PIN: a wrong one does not open it, the right one does.
+            compose.onNodeWithText("Canlı TV").performClick()
+            waitFor("Kilitli", description = true)
+            channelRow("NTV").performClick()
+            waitFor("“NTV” kilitli bir kategoride.")
+            shot("pin-sor")
+            val pinField = hasText("PIN") and editable and hasAnyAncestor(isDialog())
+            compose.onNode(pinField).performTextInput("0000")
+            waitFor("PIN yanlış. Yeniden dene.")
+            compose.onNode(pinField).performTextInput("1234")
+            compose.waitUntil(10_000) { vm.player.ui.value.title == "NTV" }
+            assertTrue(vm.unlocked)
+
+            // Hidden while locked: not listed, not found; locking again stops it playing.
+            compose.onNodeWithText("Ayarlar").performClick()
+            waitFor("Kilitliler listede görünmesin")
+            compose.onNodeWithText("Kilitliler listede görünmesin").performClick()
+            compose.waitUntil(10_000) { vm.parental.value.hideLocked }
+            compose.onNodeWithText("Şimdi kilitle").performClick()
+            compose.waitUntil(10_000) {
+                vm.library.value!!.channels.none { it.name == "NTV" } && vm.fullLibrary.value!!.channels.any { it.name == "NTV" }
+            }
+            assertEquals(null, vm.currentChannelId)
+        } finally {
+            // The settings store outlives the test: leave no PIN behind for the next one.
+            compose.runOnUiThread { vm.removePin(); vm.setHideLocked(false) }
+            Thread {
+                runBlocking {
+                    settings.setPin(null)
+                    settings.setHideLocked(false)
+                    withTimeoutOrNull(5_000) { settings.parental.first { it == ParentalPrefs() } }
+                }
+            }.apply { start(); join(10_000) }
+        }
+    }
+
+    @Test
+    fun severalListsCanBeSwitchedAndDeleted() {
+        FakeKeyStore.install() // the lists are saved encrypted
+        waitFor("Liste ekle")
+        loadSample()
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        val second = PlaylistConfig("Yedek liste", "http://b.invalid/list.m3u", SourceKind.URL, false, id = "ltest")
+        val secondDir = File(compose.activity.filesDir, "lists/ltest").apply { mkdirs() }
+        File(secondDir, "playlist.m3u").writeText(SAMPLE_B)
+        fun names() = vm.library.value!!.channels.map { it.name }
+        try {
+            Thread {
+                runBlocking {
+                    settings.savePlaylist(PlaylistConfig("Ev listesi", "http://example.invalid/list.m3u", SourceKind.URL, false))
+                    settings.savePlaylist(second)
+                    settings.setActivePlaylist(PlaylistConfig.MAIN_ID)
+                }
+            }.apply { start(); join(10_000) }
+            compose.waitUntil(10_000) { vm.playlists.value.size == 2 && vm.playlist.value?.id == PlaylistConfig.MAIN_ID }
+
+            compose.onNodeWithText("Ayarlar").performClick()
+            compose.runOnUiThread { vm.settingsSection = SettingsSection.LISTS }
+            waitFor("Yedek liste")
+            waitFor("Etkin")
+            shot("17-listeler")
+
+            // The other list's saved copy opens at once.
+            compose.onNodeWithText("Bu listeye geç").performClick()
+            compose.waitUntil(10_000) { vm.playlist.value?.id == "ltest" && names() == listOf("Deneme Kanalı") }
+
+            // Deleting the list in use goes back to the other one and removes its copy.
+            compose.onAllNodesWithText("Sil")[0].performClick() // the list in use is first
+            waitFor("“Yedek liste” silinsin mi?")
+            compose.onNode(hasText("Sil") and hasAnyAncestor(isDialog())).performClick()
+            compose.waitUntil(10_000) { vm.playlists.value.size == 1 && vm.playlist.value?.id == PlaylistConfig.MAIN_ID && "Show TV" in names() }
+            compose.waitUntil(10_000) { !secondDir.exists() }
+
+            // "+ Liste ekle" opens an empty form for a new list.
+            compose.onNodeWithText("+ Liste ekle").performClick()
+            waitFor("Kaydet ve yükle")
+            compose.onNode(hasText("Liste 2") and SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)).assertExists()
+            assertEquals(null, vm.editingList)
+
+            // "Düzenle" opens the form with the list in use, not with the new list's fields.
+            compose.runOnUiThread { vm.back() }
+            waitFor("Düzenle")
+            compose.onNodeWithText("Düzenle").performClick()
+            waitFor("Listeyi düzenle")
+            compose.onNode(hasText("Ev listesi") and SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)).assertExists()
+            compose.runOnUiThread { vm.back() }
+        } finally {
+            // The settings store outlives the test: the next test starts with no list.
+            Thread {
+                runBlocking {
+                    settings.playlists.first().forEach { settings.deletePlaylist(it.id) }
+                    withTimeoutOrNull(5_000) { settings.playlists.first { it.isEmpty() } }
+                }
+            }.apply { start(); join(10_000) }
+            secondDir.deleteRecursively()
         }
     }
 
@@ -509,6 +632,12 @@ class LaunchTest {
     }
 
     private companion object {
+        val SAMPLE_B = """
+            #EXTM3U
+            #EXTINF:-1 group-title="Deneme",Deneme Kanalı
+            http://b.invalid/live/1.ts
+        """.trimIndent()
+
         // Fake hosts only (.invalid never resolves).
         val SAMPLE = """
             #EXTM3U

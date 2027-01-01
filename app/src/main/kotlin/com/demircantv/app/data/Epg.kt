@@ -147,6 +147,10 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
                         throw e
                     } catch (e: Exception) {
                         if (error == null) error = reason(e, url)
+                    } catch (_: OutOfMemoryError) {
+                        // What this guide brought so far is what filled the memory: let it go.
+                        collected.clear()
+                        if (error == null) error = TOO_BIG
                     }
                     ensureActive()
                 }
@@ -279,17 +283,19 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
         private const val DIR = "epg"
         private const val MAGIC = "DTVEPG1"
         private const val BUFFER = 64 * 1024
-        /** Addresses read in one step (a list may name many). */
-        private const val MAX_URLS = 3
+        /** Addresses read in one step (a list may name many in url-tvg and x-tvg-url). */
+        private const val MAX_URLS = 5
         private const val NO_MATCH = "kanallar bu listedekilerle eşleşmedi"
         private const val NO_PROGRAMMES = "dosyada yayın akışı yok"
+        private const val TOO_BIG = "dosya bu cihaz için çok büyük, belleğe sığmadı."
         const val MAX_AGE_MS = 12 * 60 * 60 * 1000L
         const val KEEP_PAST_MS = 24 * 60 * 60 * 1000L
         const val KEEP_AHEAD_MS = 2 * 24 * 60 * 60 * 1000L
 
         /**
          * The guide addresses for a list, in the order they are tried: the user's own, the list's
-         * url-tvg (comma-separated addresses allowed), the Xtream panel's xmltv.php (for a panel's
+         * url-tvg and x-tvg-url (every address they name, each read on its own so one that cannot be
+         * reached does not stop the others), the Xtream panel's xmltv.php (for a panel's
          * get.php list too), then the xmltv.php of the account the channel addresses carry.
          */
         fun plan(config: PlaylistConfig, lib: Library?): EpgPlan {
@@ -317,11 +323,18 @@ class EpgRepository(private val context: Context, http: OkHttpClient, private va
             }
             // The channel addresses hide the account, but the list's own guide address names it:
             // ask the server the channels play from (the list's guide server may be another one).
+            // Only a server that carries most of the channels gets that login: in a list mixing
+            // several servers it would go to one that may not be the provider's.
             val login = listUrls.firstNotNullOfOrNull { XtreamAccount.fromApiUrl(it) } ?: return null
-            val base = urls.mapNotNull { url ->
-                url.toHttpUrlOrNull()?.let { HttpUrl.Builder().scheme(it.scheme).host(it.host).port(it.port).build().toString().trimEnd('/') }
-            }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return null
+            val bases = lib.channels.flatMap { c -> c.sources.mapNotNull { s -> baseOf(s.url) } }
+            val (base, count) = bases.groupingBy { it }.eachCount().maxByOrNull { it.value } ?: return null
+            if (count * 2 <= bases.size) return null
             return runCatching { XtreamAccount(base, login.user, login.pass).epgUrl }.getOrNull()
+        }
+
+        /** scheme://host:port of an address. */
+        private fun baseOf(url: String): String? = url.toHttpUrlOrNull()?.let {
+            HttpUrl.Builder().scheme(it.scheme).host(it.host).port(it.port).build().toString().trimEnd('/')
         }
 
         private fun isWeb(url: String) = url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)

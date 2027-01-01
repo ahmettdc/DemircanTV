@@ -208,4 +208,56 @@ class EpgRepositoryTest {
         assertTrue(message, message.endsWith(":$port sunucusuna bağlanılamadı; sunucu kapalı ya da bu ağdan erişilemiyor."))
         assertFalse("sifre" in message)
     }
+
+    @Test
+    fun whenTheListsFirstGuideCannotBeReachedItsNextOneIsRead() = runBlocking {
+        server.enqueue(MockResponse.Builder().code(404).build())
+        server.enqueue(MockResponse.Builder().body(guideXml).build())
+        val list = Library.EMPTY.copy(epgUrl = "${server.url("/xmltv.php?username=ad&password=sifre")},${server.url("/yedek.xml")}")
+        val plan = EpgRepository.plan(PlaylistConfig("Liste", "http://h.invalid/list.m3u", SourceKind.URL, false), list)
+        assertEquals(listOf(EpgOrigin.LIST), plan.origins)
+        assertEquals(2, plan.urls.size)
+        val repo = repo()
+        repo.load("t6")
+        assertTrue(repo.refresh("t6", plan, channels, now))
+        assertEquals(EpgRepository.State.Done(2, cut = false, EpgOrigin.LIST), repo.state.value)
+    }
+
+    @Test
+    fun theGuideLoginGoesOnlyToTheServerMostChannelsPlayFrom() {
+        val plain = PlaylistConfig("Liste", "http://h.invalid/list.m3u", SourceKind.URL, false)
+        fun on(vararg servers: String) = Library.EMPTY.copy(
+            epgUrl = "http://guide.invalid:2086/xmltv.php?username=ad&password=sifre",
+            channels = servers.mapIndexed { i, host ->
+                Channel("ch:$i", "Kanal $i", "Ulusal", null, null, listOf(Source("http://$host/play/abc$i", Quality.HD, "Kanal $i")))
+            },
+        )
+        assertEquals(
+            "http://p.invalid:8080/xmltv.php?username=ad&password=sifre",
+            EpgRepository.plan(plain, on("p.invalid:8080", "p.invalid:8080", "q.invalid")).steps.single { it.first == EpgOrigin.FOUND }.second.single(),
+        )
+        // Half and half: neither server clearly is the provider's.
+        assertEquals(listOf(EpgOrigin.LIST), EpgRepository.plan(plain, on("p.invalid:8080", "q.invalid")).origins)
+    }
+
+    @Test
+    fun aChannelListedAfterTheFirstProgrammeStillGetsItsSchedule() = runBlocking {
+        server.enqueue(
+            MockResponse.Builder().body(
+                """
+                <tv>
+                  <channel id="TRT1.tr"><display-name>TRT 1</display-name></channel>
+                  <programme start="20270101190000 +0300" stop="20270101203000 +0300" channel="TRT1.tr"><title>Ana Haber</title></programme>
+                  <channel id="x-atv"><display-name>ATV HD</display-name></channel>
+                  <programme start="20270101200000 +0300" stop="20270101210000 +0300" channel="x-atv"><title>Maç Önü</title></programme>
+                </tv>
+                """.trimIndent(),
+            ).build(),
+        )
+        val repo = repo()
+        repo.load("t7")
+        assertTrue(repo.refresh("t7", listOf(server.url("/late.xml").toString()), channels, now))
+        assertEquals("Maç Önü", repo.guide.value.now("ch:atv", now)?.title)
+        assertEquals("Ana Haber", repo.guide.value.now("ch:trt1.tr", now)?.title)
+    }
 }

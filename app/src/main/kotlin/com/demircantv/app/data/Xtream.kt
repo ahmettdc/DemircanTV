@@ -187,6 +187,22 @@ object XtreamParser {
         }
     }
 
+    /** True when the saved answer is a JSON list with something in it. */
+    fun hasItems(file: File): Boolean {
+        if (!file.isFile) return false
+        file.bufferedReader().use { reader ->
+            var open = false
+            while (true) {
+                val c = reader.read()
+                if (c < 0) return false
+                if (c == 0xFEFF || Character.isWhitespace(c)) continue
+                if (open) return c != ']'.code
+                if (c != '['.code) return false
+                open = true
+            }
+        }
+    }
+
     /** [{category_id, category_name}] → id to name. */
     fun categories(file: File): Map<String, String> {
         val out = HashMap<String, String>()

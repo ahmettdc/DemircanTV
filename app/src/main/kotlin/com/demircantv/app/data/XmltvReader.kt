@@ -17,7 +17,8 @@ internal object XmltvReader {
 
     data class Result(val channels: Int, val programmes: Int, val kept: Int, val cut: Boolean)
 
-    private const val MAX_DESCRIPTION = 400
+    /** Longer descriptions are cut: a big guide holds tens of thousands of them. */
+    private const val MAX_DESCRIPTION = 250
     /** A programme without an end lasts until the next one; this long if nothing follows. */
     private const val DEFAULT_LENGTH_MS = 30 * 60_000L
     private const val PROGRESS_EVERY = 2_000
@@ -47,7 +48,10 @@ internal object XmltvReader {
                 if (event == XmlPullParser.END_TAG && p.name == "tv") closed = true
                 if (event != XmlPullParser.START_TAG) continue
                 when (p.name) {
-                    "channel" -> if (planned) skip(p) else readChannel(p)?.let { channels += it }
+                    "channel" -> readChannel(p)?.let {
+                        channels += it
+                        if (planned) matcher.add(it.first, it.second) // after the first programme: matched on its own
+                    }
                     "programme" -> {
                         if (!planned) {
                             matcher.plan(channels)

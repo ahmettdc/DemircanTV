@@ -170,30 +170,39 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** Where the guide shown came from. */
     val epgUsedOrigin: StateFlow<EpgOrigin> = epg.origin
 
-    private var planFor: Pair<PlaylistConfig, Library?>? = null
-    private var planCache = EpgPlan.EMPTY
+    /** The guide addresses worked out last, with the list and library they are for: one reference, so any thread may read it. */
+    @Volatile private var planCache: Triple<PlaylistConfig, Library?, EpgPlan>? = null
 
     /** The list's guide addresses in the order they are tried (worked out once per list and library). */
     private fun epgPlan(config: PlaylistConfig, lib: Library?): EpgPlan {
-        val key = planFor
-        if (key == null || key.first !== config || key.second !== lib) {
-            planCache = EpgRepository.plan(config, lib)
-            planFor = config to lib
-        }
-        return planCache
+        planCache?.let { (c, l, plan) -> if (c === config && l === lib) return plan }
+        return EpgRepository.plan(config, lib).also { planCache = Triple(config, lib, it) }
     }
+
+    /** The library of [config]; null while the list before it is still shown (a switch is loading). */
+    private fun libraryOf(config: PlaylistConfig): Library? = repo.ownedLibrary.value?.takeIf { it.first == config.id }?.second
+
     private var epgJob: Job? = null
     /** When the guide of a list was last fetched unasked: a failing address is not tried at every change. */
     private val epgTried = HashMap<String, Long>()
+    /** Counts up on coming back to the app and every hour, so the guide's age is looked at again. */
+    private val epgCheck = MutableStateFlow(0)
 
     init {
         // The saved guide shows at once; a new one comes when it is half a day old or its address changed.
         viewModelScope.launch {
-            combine(playlist, repo.fullLibrary, epgPrefs) { c, l, p -> Triple(c, l, p) }.collectLatest { (config, lib, prefs) ->
-                if (config == null || lib == null) return@collectLatest
+            combine(playlist, repo.ownedLibrary, epgPrefs, epgCheck) { c, owned, p, _ -> Triple(c, owned, p) }.collectLatest { (config, owned, prefs) ->
+                if (config == null || owned == null) return@collectLatest
                 epg.load(config.id)
+                val (owner, lib) = owned
+                if (owner != config.id) {
+                    // Another list was chosen and its library is not built yet: the old list's channels
+                    // and guide address must not be fetched in its name (nor count as its try).
+                    epgJob?.cancel()
+                    return@collectLatest
+                }
                 if (!prefs.enabled) return@collectLatest
-                val plan = epgPlan(config, lib)
+                val plan = withContext(Dispatchers.Default) { epgPlan(config, lib) }
                 val now = System.currentTimeMillis()
                 if (plan.isEmpty() || epg.isFresh(config.id, plan.urls, now)) return@collectLatest
                 if (now - (epgTried[config.id] ?: 0L) < EPG_RETRY_MS) return@collectLatest
@@ -201,15 +210,24 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
                 fetchGuide(config, lib.channels, plan)
             }
         }
+        viewModelScope.launch {
+            while (true) {
+                delay(EPG_RETRY_MS)
+                recheckGuide()
+            }
+        }
     }
 
+    /** Looks again whether the guide is old enough for a new one (the app came back to the front). */
+    private fun recheckGuide() = epgCheck.update { it + 1 }
+
     /** Where the list in use can get its guide, in the order tried. */
-    fun epgOrigins(): List<EpgOrigin> = playlist.value?.let { epgPlan(it, repo.fullLibrary.value).origins }.orEmpty()
+    fun epgOrigins(): List<EpgOrigin> = playlist.value?.let { epgPlan(it, libraryOf(it)).origins }.orEmpty()
 
     /** "Şimdi yenile" in Settings › Rehber. */
     fun refreshGuide() {
         val config = playlist.value ?: return
-        val lib = repo.fullLibrary.value ?: return
+        val lib = libraryOf(config) ?: return
         val plan = epgPlan(config, lib)
         if (!plan.isEmpty()) fetchGuide(config, lib.channels, plan)
     }
@@ -1278,6 +1296,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     fun onForeground() {
         updater.foreground = true
         player.onAppStart()
+        recheckGuide()
     }
 
     // ---------------------------------------------------------------- parental lock

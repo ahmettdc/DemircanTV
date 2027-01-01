@@ -521,7 +521,7 @@ class SettingsStore(private val context: Context) {
     private suspend fun editLists(change: (List<PlaylistConfig>, String?) -> Pair<List<PlaylistConfig>, String?>) {
         edit { p ->
             val raw = RawLists(p[Keys.playlists], p[Keys.activePlaylist], legacy(p))
-            val before = raw.decode()
+            val before = raw.decodeForChange() // throws rather than write over lists it cannot open
             val current = raw.active?.takeIf { id -> before.any { it.id == id } } ?: before.firstOrNull()?.id
             val (all, active) = change(before, current)
             if (all.isEmpty()) p.remove(Keys.playlists) else p[Keys.playlists] = box.encrypt(encode(all))
@@ -588,9 +588,9 @@ class SettingsStore(private val context: Context) {
             p[Keys.hideLocked] = pin != null && secrets.optBoolean("hide", false)
 
             val raw = RawLists(p[Keys.playlists], p[Keys.activePlaylist], legacy(p))
-            val before = raw.decode()
             val incoming = listsFromJson(secrets.optJSONArray("lists")?.toString() ?: "[]").filterNot { it.isFile }
             if (incoming.isEmpty()) return@edit
+            val before = raw.decodeForChange() // throws rather than write over lists it cannot open
             val all = before.filterNot { b -> incoming.any { it.id == b.id } } + incoming
             p[Keys.playlists] = box.encrypt(encode(all))
             val wanted = secrets.optString("active").takeIf { id -> !secrets.isNull("active") && all.any { it.id == id } }
@@ -624,10 +624,28 @@ class SettingsStore(private val context: Context) {
 
     private data class RawLists(val encrypted: String?, val active: String?, val legacy: RawPlaylist)
 
-    private fun RawLists.decode(): List<PlaylistConfig> {
+    /** The saved lists, to show them: none when they cannot be opened. */
+    private fun RawLists.decode(): List<PlaylistConfig> = runCatching { decodeForChange() }.getOrDefault(emptyList())
+
+    /**
+     * The saved lists, for a change that writes them back. Throws when they are there but the
+     * keystore cannot open them just now: writing then would put fewer lists (or none) in their
+     * place for good. Lists that can never be opened again count as none, so the app can go on.
+     */
+    private fun RawLists.decodeForChange(): List<PlaylistConfig> {
         val sealed = encrypted ?: return listOfNotNull(legacy.toPlaylist())
-        val json = runCatching { box.decrypt(sealed) }.getOrNull() ?: return emptyList()
-        return listsFromJson(json)
+        return listsFromJson(openSealed(sealed) ?: return emptyList())
+    }
+
+    /** The text the box sealed; null when it can never be opened, an exception when not just now. */
+    private fun openSealed(sealed: String): String? = try {
+        box.decrypt(sealed)
+    } catch (_: javax.crypto.AEADBadTagException) {
+        null // sealed with a key that is gone (the settings came back from a backup onto another device)
+    } catch (_: IllegalArgumentException) {
+        null // not something the box wrote
+    } catch (e: Exception) {
+        throw java.io.IOException("Kayıtlı listeler şu an açılamadı; hiçbir şey değiştirilmedi. Biraz sonra yeniden dene.", e)
     }
 
     private fun listsFromJson(json: String): List<PlaylistConfig> {
@@ -657,7 +675,7 @@ class SettingsStore(private val context: Context) {
     private data class RawPlaylist(val name: String?, val encrypted: String?, val isFile: Boolean?, val kind: String?, val refresh: Boolean?)
 
     private fun RawPlaylist.toPlaylist(): PlaylistConfig? {
-        val source = runCatching { box.decrypt(encrypted ?: return null) }.getOrNull() ?: return null
+        val source = openSealed(encrypted ?: return null) ?: return null
         return PlaylistConfig(
             name = name ?: "Listem",
             source = source,

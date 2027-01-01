@@ -2,6 +2,8 @@ package com.demircantv.app.data
 
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -17,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [36])
@@ -42,6 +45,12 @@ class XtreamTest {
                     trouble == "error-object" && action == "get_live_streams" -> return json("""{"user_info":{"auth":1}}""")
                     trouble == "empty" && action in listOf("get_live_streams", "get_vod_streams", "get_series") -> return json("[]")
                     trouble == "no-films" && action == "get_vod_streams" -> return MockResponse.Builder().code(502).build()
+                    trouble == "empty-live" && action == "get_live_streams" -> return json("[]")
+                    trouble == "slow-films" && action == "get_vod_streams" -> return json("[]").newBuilder().headersDelay(2, TimeUnit.SECONDS).build()
+                    trouble == "slow-live" && action == "get_live_streams" -> return json("[]").newBuilder().headersDelay(2, TimeUnit.SECONDS).build()
+                    trouble == "slow-episodes" && action == "get_series_info" -> return json(
+                        """{"episodes":{"1":[{"id":"9001","episode_num":1,"title":"Geç gelen","season":1}]}}""",
+                    ).newBuilder().headersDelay(1, TimeUnit.SECONDS).build()
                 }
                 return when (action) {
                     null -> json(
@@ -79,7 +88,11 @@ class XtreamTest {
 
     private fun account(pass: String = "pw") = XtreamAccount(server.url("/").toString().trimEnd('/'), "u", pass)
 
-    private fun repo() = PlaylistRepository(ApplicationProvider.getApplicationContext(), OkHttpClient(), "DemircanTV/test")
+    private fun repo(readTimeoutMs: Long = 10_000) = PlaylistRepository(
+        ApplicationProvider.getApplicationContext(),
+        OkHttpClient.Builder().readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).build(),
+        "DemircanTV/test",
+    )
 
     @Test
     fun loadsChannelsFilmsAndSeriesThenEpisodesOnDemand() = runBlocking {
@@ -172,5 +185,47 @@ class XtreamTest {
         val account = XtreamAccount("http://panel.example.com:8080", "a b", "p&q")
         assertEquals(account, XtreamAccount.fromApiUrl(account.apiUrl))
         assertEquals("http://panel.example.com:8080/live/a%20b/p&q/7.ts", account.streamUrl("live", "7", "ts"))
+    }
+
+    @Test
+    fun anEmptyChannelListDoesNotReplaceTheChannels() = runBlocking {
+        val repo = repo()
+        val config = PlaylistConfig("Panel", account().apiUrl, SourceKind.XTREAM, true)
+        assertTrue(repo.refresh(config))
+        trouble = "empty-live"
+        assertFalse(repo.refresh(config))
+        assertEquals(ImportState.Failed("Panel kanal listesini boş gönderdi; önceki liste korundu."), repo.importState.value)
+        assertEquals(2, repo.library.value!!.channels.size)
+        val fresh = repo()
+        assertTrue(fresh.loadCached(config))
+        assertEquals(2, fresh.library.value!!.channels.size)
+    }
+
+    @Test
+    fun slowFilmsKeepTheLastOnesAndSlowChannelsSaySo() = runBlocking {
+        val repo = repo(readTimeoutMs = 500)
+        val config = PlaylistConfig("Panel", account().apiUrl, SourceKind.XTREAM, true)
+        assertTrue(repo.refresh(config))
+        trouble = "slow-films"
+        assertTrue(repo.refresh(config))
+        assertEquals(1, repo.library.value!!.movies.size)
+        trouble = "slow-live"
+        assertFalse(repo.refresh(config))
+        assertEquals(ImportState.Failed("Sunucu zamanında yanıt vermedi. Biraz sonra yeniden dene."), repo.importState.value)
+        assertEquals(2, repo.library.value!!.channels.size)
+    }
+
+    @Test
+    fun episodesThatArriveAfterAListChangeStayOut() = runBlocking {
+        val repo = repo()
+        val config = PlaylistConfig("Panel", account().apiUrl, SourceKind.XTREAM, true)
+        assertTrue(repo.refresh(config))
+        val seriesId = repo.library.value!!.series.single().id
+        trouble = "slow-episodes"
+        val loading = async { repo.loadEpisodes(account(), seriesId) }
+        delay(300)
+        assertTrue(repo.refresh(config.copy(name = "Panel 2", id = "lother")))
+        assertTrue(loading.await().isSuccess)
+        assertTrue(repo.library.value!!.series.single().episodes.isEmpty())
     }
 }

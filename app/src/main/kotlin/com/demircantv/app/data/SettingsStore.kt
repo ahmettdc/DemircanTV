@@ -204,6 +204,7 @@ class SettingsStore(private val context: Context) {
         val autoUpdate = booleanPreferencesKey("auto_update")
         val updateCheckedAt = longPreferencesKey("update_checked_at")
         val gesturesSeen = booleanPreferencesKey("gestures_seen")
+        val forceTvUi = booleanPreferencesKey("force_tv_ui")
         /** Every saved list as an encrypted JSON array (the addresses carry logins). */
         val playlists = stringPreferencesKey("playlists_enc")
         val activePlaylist = stringPreferencesKey("active_playlist")
@@ -372,6 +373,13 @@ class SettingsStore(private val context: Context) {
     }
 
     val autoUpdate: Flow<Boolean> = context.dataStore.data.map { it[Keys.autoUpdate] ?: true }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    /** Hidden (Ayarlar › Hakkında › Tuş testi): the TV's remote-control behaviour on a tablet, to try it. */
+    val forceTvUi: Flow<Boolean> = context.dataStore.data.map { it[Keys.forceTvUi] ?: false }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    suspend fun setForceTvUi(on: Boolean) {
+        edit { it[Keys.forceTvUi] = on }
+    }
 
     suspend fun setAutoUpdate(on: Boolean) {
         edit { it[Keys.autoUpdate] = on }

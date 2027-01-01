@@ -12,7 +12,7 @@ Tek APK iki cihazda da çalışır. 1. aşamada her yerde dokunmatik arayüz aç
 | Aşama | İçerik | Durum |
 |---|---|---|
 | 1 | Tablet: M3U yükleme, canlı/film/dizi ayrımı, kaynak birleştirme ve yedeğe geçiş, oynatıcı, kare hızı ipucu, otomatik güncelleme | Bitti (0.1.31) |
-| 2 | TV arayüzü (kumanda), ev ağında tablet ↔ TV eşitleme, kare hızı eşleştirme; plan: [docs/tv-asamasi.md](docs/tv-asamasi.md) | Sırada |
+| 2 | TV arayüzü (kumanda), ev ağında tablet ↔ TV eşitleme, kare hızı eşleştirme; plan: [docs/tv-asamasi.md](docs/tv-asamasi.md) | Sürüyor (0. adım) |
 | 3 | EPG, Xtream, geri sarma (catch-up), TMDB bilgileri | Sonra |
 
 ## Şu an ne çalışıyor
@@ -24,6 +24,7 @@ Tek APK iki cihazda da çalışır. 1. aşamada her yerde dokunmatik arayüz aç
 - Filmler ve diziler: ızgara, sezon ve bölüm listesi.
 - Favoriler: kanal, film ve dizinin favorileri ayrı; her sekmenin kendi "Favoriler" çipi yalnızca kendi türünü gösterir. Film ve dizide afişteki yıldız ya da afişe basılı tutma, dizide ayrıca dizi sayfasındaki düğme.
 - Ayarlar: liste yenileme/değiştirme, grupların tahmin edilen türü.
+- TV deneme: Ayarlar › Hakkında › Tuş testi; tam ekran oynatıcıda kumandanın temel tuşları (OK, CH ±, yön tuşları, oynat/duraklat/durdur, Geri).
 - Her açılışta listeyi arka planda yeniler; açılmazsa son kayıtlı liste kullanılır.
 
 ## Derleme

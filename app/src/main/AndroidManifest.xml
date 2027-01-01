@@ -18,6 +18,18 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- Ayarlar › Hakkında › Tuş testi tells whether the device has a file picker for a list file. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
+
     <!-- No backups: the list address is encrypted with a key that never leaves this device. -->
     <!-- usesCleartextTraffic: most IPTV providers still serve http:// lists and streams. -->
     <application

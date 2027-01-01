@@ -44,6 +44,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.SavedStateHandle
 import android.content.ActivityNotFoundException
 import android.os.Looper
+import android.view.KeyEvent
 import com.demircantv.app.ui.tablet.NO_FILE_PICKER
 import com.demircantv.app.ui.tablet.openOutside
 import com.demircantv.core.library.PinCode
@@ -1062,6 +1063,66 @@ class LaunchTest {
         val picture = compose.onNodeWithText("CANLI").fetchSemanticsNode().boundsInRoot
         assertTrue("list $row beside the picture $picture", row.right <= picture.left && row.bottom <= bottom)
         compose.onNodeWithText("Tam ekran").assertIsDisplayed()
+    }
+
+    /**
+     * The TV's remote in the full-screen player: ▲ and CH − change channel, Back first hides the
+     * controls, OK brings them back. Then Ayarlar › Hakkında › Tuş testi shows the keys pressed and
+     * leaves on a second Back.
+     */
+    @Test
+    @Config(sdk = [30], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun theRemoteWorksInThePlayerAndTheKeyTest() {
+        waitFor("Liste ekle")
+        loadSample()
+        val byName = vm.library.value!!.channels.associateBy { it.name }
+        compose.runOnUiThread { vm.playChannel(byName.getValue("NTV")) }
+        waitFor("CANLI")
+        compose.onNodeWithText("Tam ekran").performClick()
+        compose.waitUntil(5_000) { vm.screen == Screen.Player }
+        dismissGestureHelp()
+        val first = vm.currentChannelId
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        assertTrue("▲ changed the channel", vm.currentChannelId != first)
+        press(KeyEvent.KEYCODE_CHANNEL_DOWN)
+        assertEquals(first, vm.currentChannelId)
+
+        compose.onNodeWithContentDescription("Kanallar").assertExists()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Kanallar").fetchSemanticsNodes().isEmpty() }
+        assertEquals(Screen.Player, vm.screen)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitFor("Kanallar", description = true)
+        press(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Kanallar").fetchSemanticsNodes().isEmpty() }
+        press(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { vm.screen != Screen.Player }
+
+        compose.runOnUiThread {
+            vm.tab = HomeTab.SETTINGS
+            vm.settingsSection = SettingsSection.ABOUT
+        }
+        assertEquals(Screen.Home, vm.screen)
+        compose.onNodeWithText("Tuş testini aç").performClick()
+        waitFor("Basılan tuşlar (0)")
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        press(KeyEvent.KEYCODE_PROG_RED)
+        waitFor("Basılan tuşlar (2)")
+        compose.onNodeWithText("Kırmızı 183").assertExists()
+        shot("18-tus-testi")
+        press(KeyEvent.KEYCODE_BACK)
+        assertTrue("one Back stays", vm.keyTestOpen)
+        press(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { !vm.keyTestOpen }
+        waitFor("Tuş testini aç")
+    }
+
+    private fun press(code: Int) {
+        compose.runOnUiThread {
+            compose.activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            compose.activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        }
+        compose.waitForIdle()
     }
 
     @Test

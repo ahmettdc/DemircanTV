@@ -45,7 +45,8 @@ private fun TabletContent(vm: MainViewModel) {
     val screen = vm.screen
     // A live stream plays on where its own player is not on screen: show it small, with its controls,
     // so nothing plays unseen.
-    val mini = ui.active && ui.isLive && when (screen) {
+    // Not over the key test, which needs the whole page.
+    val mini = ui.active && ui.isLive && !vm.keyTestOpen && when (screen) {
         Screen.Home -> vm.tab != HomeTab.LIVE
         is Screen.SeriesDetail, Screen.Import, Screen.Start -> true
         else -> false

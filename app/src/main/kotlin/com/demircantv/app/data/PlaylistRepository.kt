@@ -1,5 +1,10 @@
 package com.demircantv.app.data
 
+import java.util.concurrent.atomic.AtomicInteger
+import java.io.InterruptedIOException
+import kotlinx.coroutines.runInterruptible
+import com.demircantv.core.util.StreamSniffer
+import com.demircantv.core.util.SourceKey
 import android.content.Context
 import android.net.Uri
 import androidx.core.net.toUri
@@ -68,10 +73,38 @@ class PlaylistRepository(
     private val api = XtreamApi(http, userAgent)
     private val cacheFile: File get() = File(context.filesDir, "playlist.m3u")
     private val xtreamDir: File get() = File(context.filesDir, "xtream")
+    /** Which list the saved copy belongs to (a hash, no address), so another list's copy is never used. */
+    private val sourceFile: File get() = File(context.filesDir, "playlist.source")
 
-    /** Loads the copy saved by the last refresh. False when there is none or it cannot be read. */
+    /** Each refresh call gets the next number; only the newest may change the state or the library. */
+    private val generation = AtomicInteger()
+    @Volatile private var runningGeneration = 0
+
+    private fun fingerprint(config: PlaylistConfig) = SourceKey.of(config.kind.name + "\n" + config.source)
+
+    /** Copies saved before version 0.1.17 have no fingerprint: they are taken as the saved list's. */
+    private fun cacheBelongsTo(config: PlaylistConfig): Boolean =
+        !sourceFile.isFile || sourceFile.readText().trim() == fingerprint(config)
+
+    private fun report(state: ImportState) {
+        if (runningGeneration == generation.get()) _importState.value = state
+    }
+
+    /** Shows a failure that happened before any refresh could start. */
+    fun reportFailure(message: String) {
+        generation.incrementAndGet()
+        _importState.value = ImportState.Failed(message)
+    }
+
+    /** Progress of the running refresh (see [report]). */
+    private var progress: ImportState
+        get() = _importState.value
+        set(value) = report(value)
+
+    /** Loads the copy saved by the last refresh. False when there is none, it is another list's, or it cannot be read. */
     suspend fun loadCached(config: PlaylistConfig): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
+            if (!cacheBelongsTo(config)) return@withLock false
             val xtream = config.xtream
             if (xtream != null) {
                 if (!File(xtreamDir, LIVE_STREAMS).isFile) return@withLock false
@@ -82,82 +115,130 @@ class PlaylistRepository(
         }
     }
 
-    /** Fetches the list again and rebuilds the library. Progress goes to [importState]. */
-    suspend fun refresh(config: PlaylistConfig): Boolean = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            config.xtream?.let { return@withLock refreshXtream(it) }
-            if (config.kind == SourceKind.XTREAM) {
-                _importState.value = ImportState.Failed("Kayıtlı Xtream girişi okunamadı. Listeyi yeniden ekle.")
-                return@withLock false
-            }
-            val part = File(context.filesDir, "playlist.m3u.part")
-            try {
-                _importState.value = ImportState.Running(ImportStep.DOWNLOAD)
-                if (config.isFile) copyFromFile(config.source.toUri(), part) else download(config.source, part)
-                if (!part.renameTo(cacheFile)) {
-                    part.copyTo(cacheFile, overwrite = true)
-                    part.delete()
+    /**
+     * Fetches the list again and rebuilds the library. Progress goes to [importState].
+     *
+     * The saved copy and the library change only once the new list has been read and holds
+     * something: a provider that answers with a page, an empty body or broken JSON leaves the
+     * last good list in place. A newer call replaces an older one: cancel the older call's job.
+     */
+    suspend fun refresh(config: PlaylistConfig): Boolean {
+        val gen = generation.incrementAndGet()
+        _importState.value = ImportState.Running(ImportStep.DOWNLOAD) // at once, not after the older call stops
+        return withContext(Dispatchers.IO) {
+            mutex.withLock {
+                if (gen != generation.get()) return@withLock false
+                runningGeneration = gen
+                try {
+                    // Interruptible, so a cancelled refresh also stops its download.
+                    runInterruptible { refreshBlocking(config, gen) }
+                } finally {
+                    File(context.filesDir, M3U_PART).delete()
+                    File(context.filesDir, XTREAM_PART).deleteRecursively()
                 }
-                val library = buildLibrary(cacheFile, report = true)
-                _library.value = library
-                _importState.value = ImportState.Done(library.stats)
-                true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                part.delete()
-                _importState.value = ImportState.Failed(describe(e))
-                false
             }
         }
+    }
+
+    private fun refreshBlocking(config: PlaylistConfig, gen: Int): Boolean = try {
+        val library = when {
+            config.xtream != null -> refreshXtream(config, config.xtream!!, gen)
+            config.kind == SourceKind.XTREAM -> throw IOException("Kayıtlı Xtream girişi okunamadı. Listeyi yeniden ekle.")
+            else -> refreshM3u(config, gen)
+        }
+        _library.value = library
+        _importState.value = ImportState.Done(library.stats)
+        true
+    } catch (_: Superseded) {
+        false
+    } catch (e: Exception) {
+        if (e is InterruptedIOException || e is InterruptedException || Thread.currentThread().isInterrupted) throw CancellationException("replaced")
+        report(ImportState.Failed(describe(e)))
+        false
+    }
+
+    /** A newer refresh was asked for while this one ran: it must not replace the saved copy. */
+    private class Superseded : Exception()
+
+    private fun checkNewest(gen: Int) {
+        if (gen != generation.get()) throw Superseded()
+    }
+
+    private fun refreshM3u(config: PlaylistConfig, gen: Int): Library {
+        val part = File(context.filesDir, M3U_PART)
+        report(ImportState.Running(ImportStep.DOWNLOAD))
+        if (config.isFile) copyFromFile(config.source.toUri(), part) else download(config.source, part)
+        val library = buildLibrary(part, report = true)
+        if (library.stats.entries == 0) throw IOException(emptyListMessage(part))
+        checkNewest(gen)
+        if (!part.renameTo(cacheFile)) {
+            part.copyTo(cacheFile, overwrite = true)
+            part.delete()
+        }
+        xtreamDir.deleteRecursively() // an old Xtream copy must not come back on the next start
+        sourceFile.writeText(fingerprint(config))
+        _account.value = null
+        return library
     }
 
     /**
      * Checks the login, then saves the panel's categories, channels, films and series lists (six
      * requests, one after the other). Episodes are fetched when a series is opened.
      */
-    private fun refreshXtream(account: XtreamAccount): Boolean {
-        val part = File(context.filesDir, "xtream.part")
-        return try {
-            _importState.value = ImportState.Running(ImportStep.DOWNLOAD, "Hesap doğrulanıyor")
-            val info = api.login(account)
-            _account.value = info
-            part.deleteRecursively()
-            part.mkdirs()
-            XTREAM_FILES.forEachIndexed { i, (file, action, label) ->
-                val target = File(part, file)
-                try {
-                    api.download(account.action(action), target) { bytes ->
-                        _importState.value = ImportState.Running(ImportStep.DOWNLOAD, "$label · ${formatSize(bytes)}", (i + 0.5f) / XTREAM_FILES.size)
-                    }
-                } catch (e: IOException) {
-                    // Live channels are the point; a panel without films or series still works.
-                    if (file == LIVE_STREAMS || file == LIVE_CATEGORIES || e is AccessBlockedException) throw e
-                    target.writeText("[]")
+    private fun refreshXtream(config: PlaylistConfig, account: XtreamAccount, gen: Int): Library {
+        val part = File(context.filesDir, XTREAM_PART)
+        val sameList = xtreamDir.isDirectory && cacheBelongsTo(config)
+        report(ImportState.Running(ImportStep.DOWNLOAD, "Hesap doğrulanıyor"))
+        val info = api.login(account)
+        part.deleteRecursively()
+        part.mkdirs()
+        XTREAM_FILES.forEachIndexed { i, (file, action, label) ->
+            val target = File(part, file)
+            val required = file == LIVE_STREAMS || file == LIVE_CATEGORIES
+            try {
+                api.download(account.action(action), target) { bytes ->
+                    report(ImportState.Running(ImportStep.DOWNLOAD, "$label · ${formatSize(bytes)}", (i + 0.5f) / XTREAM_FILES.size))
                 }
+                if (!XtreamParser.isList(target)) throw IOException("Panel ${label.lowercase()} listesini vermedi.")
+            } catch (e: IOException) {
+                if (required || e is AccessBlockedException || e is InterruptedIOException) throw e
+                // Films or series missing this time: keep the last ones rather than lose them.
+                val old = File(xtreamDir, file)
+                if (sameList && old.isFile) old.copyTo(target, overwrite = true) else target.writeText("[]")
             }
-            File(part, META).writeText("live_extension=${info.liveExtension}\n")
-            xtreamDir.deleteRecursively()
-            if (!part.renameTo(xtreamDir)) {
-                part.copyRecursively(xtreamDir, overwrite = true)
-                part.deleteRecursively()
-            }
-            cacheFile.delete() // an old M3U copy must not come back on the next start
-            val library = buildXtreamLibrary(account, xtreamDir, report = true)
-            _library.value = library
-            _importState.value = ImportState.Done(library.stats)
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
+        }
+        File(part, META).writeText("live_extension=${info.liveExtension}\n")
+        val built = buildXtreamLibrary(account, part, report = true)
+        if (built.stats.channels + built.stats.movies + built.stats.series == 0) {
+            throw IOException("Panel boş liste gönderdi.")
+        }
+        checkNewest(gen)
+        xtreamDir.deleteRecursively()
+        if (!part.renameTo(xtreamDir)) {
+            part.copyRecursively(xtreamDir, overwrite = true)
             part.deleteRecursively()
-            _importState.value = ImportState.Failed(describe(e))
-            false
+        }
+        cacheFile.delete() // an old M3U copy must not come back on the next start
+        sourceFile.writeText(fingerprint(config))
+        _account.value = info
+        // Episodes already opened in this session stay.
+        val opened = if (sameList) _library.value?.series?.filter { it.episodes.isNotEmpty() }?.associateBy { it.id }.orEmpty() else emptyMap()
+        return if (opened.isEmpty()) built else built.copy(series = built.series.map { s -> opened[s.id]?.let { s.copy(episodes = it.episodes) } ?: s })
+    }
+
+    /** Why a downloaded list has nothing in it, from its first bytes. */
+    private fun emptyListMessage(file: File): String {
+        val head = file.inputStream().use { input -> ByteArray(4096).let { b -> b.copyOf(maxOf(0, input.read(b))) } }
+        return when (StreamSniffer.sniff(head, null)) {
+            StreamSniffer.Kind.EMPTY -> "Sağlayıcı boş yanıt verdi."
+            StreamSniffer.Kind.PAGE -> "Sağlayıcı liste yerine bir sayfa gönderdi" +
+                (StreamSniffer.title(head)?.let { ": “$it”" } ?: "") + "."
+            else -> "Listede oynatılabilir satır bulunamadı."
         }
     }
 
     private fun buildXtreamLibrary(account: XtreamAccount, dir: File, report: Boolean): Library {
-        if (report) _importState.value = ImportState.Running(ImportStep.READ, "Kanallar, filmler ve diziler")
+        if (report) progress = ImportState.Running(ImportStep.READ, "Kanallar, filmler ve diziler")
         val extension = File(dir, META).takeIf { it.isFile }?.readLines()
             ?.firstOrNull { it.startsWith("live_extension=") }?.substringAfter('=')?.trim()?.ifEmpty { null } ?: "ts"
         val entries = XtreamParser.live(File(dir, LIVE_STREAMS), XtreamParser.categories(File(dir, LIVE_CATEGORIES)), account, extension) +
@@ -166,7 +247,7 @@ class PlaylistRepository(
         val playlist = Playlist(entries, epgUrl = account.epgUrl, lineCount = entries.size)
         return LibraryBuilder.build(playlist, extraSeries = series) { step ->
             if (report) {
-                _importState.value = ImportState.Running(
+                progress = ImportState.Running(
                     when (step) {
                         BuildStep.CLASSIFY -> ImportStep.CLASSIFY
                         BuildStep.MERGE -> ImportStep.MERGE
@@ -223,23 +304,23 @@ class PlaylistRepository(
                 if (done - reported >= 512 * 1024) {
                     reported = done
                     val fraction = if (total > 0) done.toFloat() / total else -1f
-                    _importState.value = ImportState.Running(ImportStep.DOWNLOAD, formatSize(done), fraction)
+                    progress = ImportState.Running(ImportStep.DOWNLOAD, formatSize(done), fraction)
                 }
             }
-            _importState.value = ImportState.Running(ImportStep.DOWNLOAD, formatSize(done), 1f)
+            progress = ImportState.Running(ImportStep.DOWNLOAD, formatSize(done), 1f)
         }
     }
 
     private fun buildLibrary(file: File, report: Boolean): Library {
-        if (report) _importState.value = ImportState.Running(ImportStep.READ)
+        if (report) progress = ImportState.Running(ImportStep.READ)
         val playlist = file.bufferedReader().use { reader ->
             M3uParser.parse(reader) { lines ->
-                if (report) _importState.value = ImportState.Running(ImportStep.READ, String.format(Locale.getDefault(), "%,d satır", lines))
+                if (report) progress = ImportState.Running(ImportStep.READ, String.format(Locale.getDefault(), "%,d satır", lines))
             }
         }
         return LibraryBuilder.build(playlist) { step ->
             if (report) {
-                _importState.value = ImportState.Running(
+                progress = ImportState.Running(
                     when (step) {
                         BuildStep.CLASSIFY -> ImportStep.CLASSIFY
                         BuildStep.MERGE -> ImportStep.MERGE
@@ -278,6 +359,8 @@ class PlaylistRepository(
         const val SERIES_CATEGORIES = "series_categories.json"
         const val SERIES = "series.json"
         const val META = "meta.properties"
+        const val M3U_PART = "playlist.m3u.part"
+        const val XTREAM_PART = "xtream.part"
 
         /** File, API action, what the import screen says while it downloads. */
         val XTREAM_FILES = listOf(

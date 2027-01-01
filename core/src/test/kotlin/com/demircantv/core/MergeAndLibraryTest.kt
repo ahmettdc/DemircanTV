@@ -104,6 +104,31 @@ class MergeAndLibraryTest {
     }
 
     @Test
+    fun `keeps the same film or series from two groups`() {
+        val playlist = M3uParser.parse(
+            """
+            #EXTM3U
+            #EXTINF:-1 group-title="Filmler | Dublaj",Dune (2021)
+            http://h/movie/u/p/1.mkv
+            #EXTINF:-1 group-title="Filmler | Altyazılı",Dune (2021)
+            http://h/movie/u/p/2.mkv
+            #EXTINF:-1 group-title="Filmler | Altyazılı",Dune (2021)
+            http://h/movie/u/p/2.mkv
+            #EXTINF:-1 group-title="Diziler | Dublaj",Kuzey S01E01
+            http://h/series/u/p/10.mkv
+            #EXTINF:-1 group-title="Diziler | Altyazılı",Kuzey S01E01
+            http://h/series/u/p/11.mkv
+            #EXTINF:-1 group-title="Diziler | Altyazılı",Kuzey S01E02
+            http://h/series/u/p/12.mkv
+            """.trimIndent(),
+        )
+        val lib = LibraryBuilder.build(playlist)
+        assertEquals(listOf("Filmler | Dublaj", "Filmler | Altyazılı"), lib.movies.map { it.group }) // the exact copy goes
+        assertEquals(2, lib.series.size)
+        assertEquals(listOf(1, 2), lib.series.map { it.episodes.size })
+    }
+
+    @Test
     fun `hides account details in addresses`() {
         assertEquals("http://h:8080/live/•••/•••/20.ts", Redact.url("http://h:8080/live/ahmet/sifre123/20.ts"))
         assertEquals("http://h:8080/•••/•••/20", Redact.url("http://h:8080/ahmet/sifre123/20"))

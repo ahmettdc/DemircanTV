@@ -12,6 +12,7 @@ import com.demircantv.core.merge.Source
 import com.demircantv.core.merge.SourceMerger
 import com.demircantv.core.m3u.M3uEntry
 import com.demircantv.core.m3u.Playlist
+import com.demircantv.core.util.SourceKey
 
 data class Movie(
     val id: String,
@@ -113,6 +114,7 @@ object LibraryBuilder {
 
         onStep(BuildStep.SERIES)
         val series = buildSeries(episodes) + extraSeries
+        // Only the very same address is a duplicate: the same film in "Dublaj" and "Altyazılı" stays twice.
         val movieList = movies.map(::toMovie).distinctBy { it.id }
 
         return Library(
@@ -141,7 +143,7 @@ object LibraryBuilder {
         val year = m?.groupValues?.get(1)?.toIntOrNull()
         val title = (if (m != null) e.title.substring(0, m.range.first) else e.title).trim().ifEmpty { e.title.trim() }
         return Movie(
-            id = "mv:" + ChannelNames.fold(title) + (year?.let { ":$it" } ?: ""),
+            id = "mv:" + SourceKey.of(e.url),
             title = title,
             year = if (title == e.title.trim()) null else year,
             group = ContentClassifier.groupOf(e),
@@ -159,7 +161,11 @@ object LibraryBuilder {
             else Parsed(e, e.title.trim(), 1, null, null)
         }
         val bySeries = LinkedHashMap<String, MutableList<Parsed>>()
-        parsed.forEach { p -> bySeries.getOrPut(ChannelNames.fold(p.title)) { ArrayList() }.add(p) }
+        // A series dubbed in one group and subtitled in another is two series, not one with lost episodes.
+        parsed.forEach { p ->
+            val key = ChannelNames.fold(p.title) + "|" + ChannelNames.fold(ContentClassifier.groupOf(p.entry))
+            bySeries.getOrPut(key) { ArrayList() }.add(p)
+        }
 
         return bySeries.map { (key, items) ->
             var next = 1
@@ -167,7 +173,7 @@ object LibraryBuilder {
                 val number = p.episode ?: next
                 next = number + 1
                 Episode(
-                    id = "ep:$key:${p.season}:$number",
+                    id = "ep:" + SourceKey.of(p.entry.url),
                     season = p.season,
                     number = number,
                     title = p.name ?: "Bölüm $number",

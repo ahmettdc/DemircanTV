@@ -167,6 +167,22 @@ class XtreamApi(private val http: OkHttpClient, private val userAgent: String) {
 /** Turns the panel's JSON answers into the shared core's entries and series. */
 object XtreamParser {
 
+    /**
+     * True when the panel's answer is a JSON list. Panels answer an error or an expired session
+     * with an object or a page, which must not pass as an empty list.
+     */
+    fun isList(file: File): Boolean {
+        if (!file.isFile) return false
+        file.bufferedReader().use { reader ->
+            while (true) {
+                val c = reader.read()
+                if (c < 0) return false
+                if (c == 0xFEFF || Character.isWhitespace(c)) continue
+                return c == '['.code
+            }
+        }
+    }
+
     /** [{category_id, category_name}] → id to name. */
     fun categories(file: File): Map<String, String> {
         val out = HashMap<String, String>()

@@ -18,6 +18,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.demircantv.app.ui.MainViewModel
 import kotlinx.coroutines.runBlocking
+import androidx.lifecycle.Lifecycle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -76,7 +77,7 @@ class LaunchTest {
         assertEquals(1, lib.series.size)
 
         compose.runOnUiThread { vm.finishImport() }
-        waitFor("Listeden bir kanal seç")
+        waitFor("Show TV") // not "Listeden bir kanal seç": the settings store outlives a test, so an earlier test's last channel may start
         compose.onNodeWithText("Ulusal · 2 kaynak").assertExists()
         shot("20-canli-tv")
 
@@ -107,7 +108,7 @@ class LaunchTest {
         File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)
         runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(PlaylistConfig("Test", "http://example.invalid/list.m3u", SourceKind.URL, false)) }
         compose.runOnUiThread { vm.finishImport() }
-        waitFor("Listeden bir kanal seç")
+        waitFor("Show TV") // not "Listeden bir kanal seç": the settings store outlives a test, so an earlier test's last channel may start
 
         compose.onNodeWithText("Ulusal · 2 kaynak").performClick()
         waitFor("1/2 kaynak", substring = true)
@@ -140,12 +141,56 @@ class LaunchTest {
         File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)
         runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(PlaylistConfig("Test", "http://example.invalid/list.m3u", SourceKind.URL, false)) }
         compose.runOnUiThread { vm.finishImport() }
-        waitFor("Listeden bir kanal seç")
+        waitFor("Show TV") // not "Listeden bir kanal seç": the settings store outlives a test, so an earlier test's last channel may start
         compose.runOnUiThread { vm.playMovie(vm.library.value!!.movies.first()) }
         compose.onNodeWithContentDescription("Ses ve altyazı").performClick()
         waitFor("Cihazdan altyazı ekle")
         compose.onNodeWithText("Kapalı").assertExists()
         shot("ses-altyazi")
+    }
+
+    @Test
+    fun leavingTheAppStopsALiveStreamAndBringsItBack() {
+        waitFor("Liste ekle")
+        loadSample()
+        compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }) }
+        compose.waitForIdle()
+        compose.runOnUiThread { assertEquals(1, vm.player.player.mediaItemCount) }
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED) // onStop
+        compose.runOnUiThread { assertEquals(0, vm.player.player.mediaItemCount) } // no hidden sound, no held connection
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.runOnUiThread {
+            assertEquals(1, vm.player.player.mediaItemCount)
+            assertTrue(vm.player.player.playWhenReady)
+        }
+    }
+
+    @Test
+    fun aFilmContinuesWhereItWasLeft() {
+        waitFor("Liste ekle")
+        loadSample()
+        val film = vm.library.value!!.movies.first()
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        // Off the main thread: the test runs on it, and the store's writes must not wait for it.
+        Thread { runBlocking { settings.saveProgress(film.id, positionMs = 25 * 60_000L, durationMs = 100 * 60_000L) } }.apply { start(); join(10_000) }
+        compose.waitUntil(5_000) { vm.watchProgress.value.containsKey(film.id) }
+
+        compose.runOnUiThread { vm.playMovie(film) }
+        waitFor("Kaldığın yerden: 24:55")
+        assertEquals(24 * 60_000L + 55_000L, vm.player.ui.value.resumedFromMs)
+        shot("kaldigin-yerden")
+        compose.onNodeWithText("Baştan başla").performClick()
+        compose.waitForIdle()
+        assertEquals(null, vm.player.ui.value.resumedFromMs)
+    }
+
+    private fun loadSample() {
+        File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)
+        runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(PlaylistConfig("Test", "http://example.invalid/list.m3u", SourceKind.URL, false)) }
+        compose.runOnUiThread { vm.finishImport() }
+        waitFor("Show TV") // not "Listeden bir kanal seç": the settings store outlives a test, so an earlier test's last channel may start
     }
 
     private fun waitFor(text: String, substring: Boolean = false) {

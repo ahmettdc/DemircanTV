@@ -18,6 +18,7 @@ import com.demircantv.app.DemircanApp
 import com.demircantv.app.data.ImportState
 import com.demircantv.app.data.PlaylistConfig
 import com.demircantv.app.data.SourceKind
+import com.demircantv.app.data.WatchProgress
 import com.demircantv.app.data.XtreamAccount
 import com.demircantv.app.data.XtreamInfo
 import com.demircantv.app.player.ConnectionTest
@@ -27,7 +28,9 @@ import com.demircantv.core.library.Library
 import com.demircantv.core.library.Movie
 import com.demircantv.core.library.Series
 import com.demircantv.core.merge.Channel
+import com.demircantv.core.merge.Source
 import com.demircantv.core.util.SourceKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -105,6 +108,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private var returnTo: Screen = Screen.Home
+    private var refreshJob: Job? = null
+    /** The list saved before a new one, while the new one has not loaded: "Eski listeyle devam et" goes back to it. */
+    private var previousConfig: PlaylistConfig? = null
+
+    /** Film or episode id → where it was left. */
+    val watchProgress: StateFlow<Map<String, WatchProgress>> =
+        settings.watchProgress.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    /** The film or episode playing, for saving where it was left. */
+    private var playingVodId: String? = null
 
     init {
         viewModelScope.launch {
@@ -114,14 +126,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 repo.loadCached(config) -> {
                     screen = Screen.Home
                     resumeLastChannel()
-                    if (config.refreshOnStart) repo.refresh(config)
+                    if (config.refreshOnStart) startRefresh(config)
                 }
                 else -> {
                     screen = Screen.Import
-                    repo.refresh(config)
+                    startRefresh(config)
                 }
             }
         }
+    }
+
+    /** A new refresh replaces the one running: its download stops and it changes nothing. */
+    private fun startRefresh(config: PlaylistConfig) {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch { repo.refresh(config) }
     }
 
     // ---------------------------------------------------------------- playlist
@@ -133,20 +151,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun savePlaylist(name: String, source: String, kind: SourceKind, refreshOnStart: Boolean) {
         val config = PlaylistConfig(name.trim().ifEmpty { "Listem" }, source.trim(), kind, refreshOnStart)
+        val old = playlist.value
+        if (old != null && (old.source != config.source || old.kind != config.kind)) {
+            if (previousConfig == null) previousConfig = old
+            // The old list's stream must not keep playing (and holding a connection) under the new list.
+            stopPlayback()
+        }
         screen = Screen.Import
-        viewModelScope.launch {
-            settings.savePlaylist(config)
-            repo.refresh(config)
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            try {
+                settings.savePlaylist(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                repo.reportFailure("Liste bu cihaza kaydedilemedi. Uygulamayı yeniden başlatıp tekrar dene.")
+                return@launch
+            }
+            if (repo.refresh(config)) previousConfig = null
         }
     }
 
     fun refreshNow() {
         val config = playlist.value ?: return
         screen = Screen.Import
-        viewModelScope.launch { repo.refresh(config) }
+        if (refreshJob?.isActive == true && repo.importState.value is ImportState.Running) return // already on it
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch { if (repo.refresh(config)) previousConfig = null }
     }
 
     fun finishImport() {
+        val old = previousConfig
+        if (old != null && repo.importState.value is ImportState.Failed && library.value != null) {
+            // The new list did not load: go on with the old one, under its own name and address.
+            previousConfig = null
+            viewModelScope.launch { settings.savePlaylist(old) }
+        }
         screen = Screen.Home
         if (currentChannelId == null) viewModelScope.launch { resumeLastChannel() }
     }
@@ -162,6 +202,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun playChannel(channel: Channel, preferred: Map<String, String>, fullscreen: Boolean) {
+        saveProgress()
+        playingVodId = null
         currentChannelId = channel.id
         // The chosen source goes first; the rest keep the quality order.
         val sources = preferred[channel.id]?.let { key -> channel.sources.sortedBy { if (SourceKey.of(it.url) == key) 0 else 1 } }
@@ -265,17 +307,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playMovie(movie: Movie) {
-        clearSubtitleFiles()
-        currentChannelId = null
-        player.play(movie.title, listOf(movie.source), live = false)
-        openPlayer()
+        playVod(movie.id, movie.title, movie.source)
     }
 
     fun playEpisode(series: Series, episode: Episode) {
+        playVod(episode.id, "${series.title} · S${episode.season} B${episode.number}", episode.source)
+    }
+
+    private fun playVod(id: String, title: String, source: Source) {
+        saveProgress()
         clearSubtitleFiles()
         currentChannelId = null
-        player.play("${series.title} · S${episode.season} B${episode.number}", listOf(episode.source), live = false)
+        playingVodId = id
+        player.play(title, listOf(source), live = false, startMs = watchProgress.value[id]?.resumeAtMs ?: 0L)
         openPlayer()
+    }
+
+    /** Saves where the film or episode playing was left. */
+    private fun saveProgress() {
+        val id = playingVodId ?: return
+        val (position, length) = player.vodProgress() ?: return
+        viewModelScope.launch { settings.saveProgress(id, position, length) }
+    }
+
+    private fun stopPlayback() {
+        saveProgress()
+        playingVodId = null
+        currentChannelId = null
+        player.stop()
     }
 
     fun openFullscreen() {
@@ -331,7 +390,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun back() {
         when (screen) {
             Screen.Player -> {
-                if (!player.ui.value.isLive) player.stop() // films stop; live keeps playing in the small player
+                if (!player.ui.value.isLive) stopPlayback() // films stop (where they were is kept); live keeps playing in the small player
                 screen = returnTo
             }
             is Screen.SeriesDetail -> screen = Screen.Home
@@ -341,7 +400,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun onBackground() = player.pause()
+    /** The app left the screen: live streams stop (no hidden sound, no held connection), films pause. */
+    fun onBackground() {
+        saveProgress()
+        player.onAppStop()
+    }
+
+    fun onForeground() = player.onAppStart()
 
     override fun onCleared() {
         player.release()

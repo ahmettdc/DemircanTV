@@ -3,6 +3,8 @@ package com.demircantv.app.ui.tablet
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +21,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.demircantv.app.R
 import com.demircantv.app.ui.MainViewModel
+import kotlinx.coroutines.delay
 import com.demircantv.app.ui.theme.Dtv
 
 /** Screen 21 (first step) with the error card of screen 27. Gestures and PiP come next. */
@@ -74,8 +79,41 @@ fun PlayerScreen(vm: MainViewModel) {
             }
         }
 
+        ui.resumedFromMs?.let { from ->
+            if (ui.error == null) ResumeNote(vm, from, Modifier.align(Alignment.BottomCenter))
+        }
+
         ui.error?.let { message -> ErrorCard(vm, message, ui, Modifier.align(Alignment.Center)) }
     }
+}
+
+/** "Kaldığın yerden: 42:10 · Baştan başla", for a few seconds after a film continues where it was left. */
+@Composable
+private fun ResumeNote(vm: MainViewModel, fromMs: Long, modifier: Modifier) {
+    LaunchedEffect(fromMs) {
+        delay(8_000)
+        vm.player.dismissResumeNote()
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier
+            .safeDrawingPadding()
+            .padding(bottom = 96.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xE6161D22))
+            .padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+    ) {
+        Text("Kaldığın yerden: ${clock(fromMs)}", color = Color.White, fontSize = 16.sp)
+        TextButton(onClick = vm.player::restartFromBeginning) {
+            Text("Baştan başla", color = Dtv.Accent, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+        }
+    }
+}
+
+private fun clock(ms: Long): String {
+    val s = ms / 1000
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
 @Composable
@@ -87,6 +125,7 @@ private fun ErrorCard(vm: MainViewModel, message: String, ui: com.demircantv.app
             .padding(24.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(Color(0xF7161D22))
+            .verticalScroll(rememberScrollState()) // many failed sources make a long card
             .padding(28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

@@ -24,6 +24,8 @@ class XtreamTest {
 
     private val server = MockWebServer()
     private val requests = mutableListOf<String>()
+    /** What the panel does wrong on the next refresh. */
+    @Volatile private var trouble: String? = null
 
     @Before fun start() {
         server.dispatcher = object : Dispatcher() {
@@ -33,6 +35,13 @@ class XtreamTest {
                 requests += action ?: "login"
                 if (url.queryParameter("password") != "pw") {
                     return json("""{"user_info":{"auth":0}}""")
+                }
+                when {
+                    trouble == "page" && action == "get_live_streams" -> return MockResponse.Builder()
+                        .addHeader("Content-Type", "text/html").body("<html><title>Bakımdayız</title></html>").build()
+                    trouble == "error-object" && action == "get_live_streams" -> return json("""{"user_info":{"auth":1}}""")
+                    trouble == "empty" && action in listOf("get_live_streams", "get_vod_streams", "get_series") -> return json("[]")
+                    trouble == "no-films" && action == "get_vod_streams" -> return MockResponse.Builder().code(502).build()
                 }
                 return when (action) {
                     null -> json(
@@ -109,6 +118,35 @@ class XtreamTest {
         assertTrue(again.loadCached(config))
         assertEquals(before, requests.size)
         assertEquals(2, again.library.value!!.channels.size)
+    }
+
+    @Test
+    fun aBadAnswerKeepsTheLastGoodList() = runBlocking {
+        val repo = repo()
+        val config = PlaylistConfig("Panel", account().apiUrl, SourceKind.XTREAM, true)
+        assertTrue(repo.refresh(config))
+        assertTrue(repo.loadEpisodes(account(), repo.library.value!!.series.single().id).isSuccess)
+
+        for (kind in listOf("page", "error-object", "empty")) {
+            trouble = kind
+            assertFalse(kind, repo.refresh(config))
+            assertTrue(kind, repo.importState.value is ImportState.Failed)
+            assertEquals(kind, 2, repo.library.value!!.channels.size)
+            assertEquals(kind, 1, repo.library.value!!.movies.size)
+            // The saved copy is the good one too.
+            val fresh = repo()
+            assertTrue(kind, fresh.loadCached(config))
+            assertEquals(kind, 2, fresh.library.value!!.channels.size)
+        }
+
+        // Films missing this time: the last ones stay, and so do the episodes already opened.
+        trouble = "no-films"
+        assertTrue(repo.refresh(config))
+        assertEquals(1, repo.library.value!!.movies.size)
+        assertEquals(3, repo.library.value!!.series.single().episodes.size)
+
+        // Another list's saved copy is never shown under this one.
+        assertFalse(repo().loadCached(PlaylistConfig("Başka", account("other").apiUrl, SourceKind.XTREAM, true)))
     }
 
     @Test

@@ -90,7 +90,12 @@ data class PlayerPrefs(
 )
 
 /** Settings › Görünüm. */
-data class LookPrefs(val channelNumbers: Boolean = true, val dense: Boolean = false)
+data class LookPrefs(
+    val channelNumbers: Boolean = true,
+    val dense: Boolean = false,
+    /** The app opens on a choice of Canlı TV, Filmler and Diziler; off: straight into Canlı TV. */
+    val startChooser: Boolean = true,
+)
 
 // A settings file that cannot be read starts empty rather than crashing every start.
 private val Context.dataStore by preferencesDataStore(
@@ -132,6 +137,7 @@ class SettingsStore(private val context: Context) {
         val matchFrameRate = booleanPreferencesKey("match_frame_rate")
         val channelNumbers = booleanPreferencesKey("channel_numbers")
         val dense = booleanPreferencesKey("dense_list")
+        val startChooser = booleanPreferencesKey("start_chooser")
         val autoUpdate = booleanPreferencesKey("auto_update")
         val updateCheckedAt = longPreferencesKey("update_checked_at")
         val gesturesSeen = booleanPreferencesKey("gestures_seen")
@@ -241,13 +247,14 @@ class SettingsStore(private val context: Context) {
     }
 
     val lookPrefs: Flow<LookPrefs> = context.dataStore.data.map { p ->
-        LookPrefs(channelNumbers = p[Keys.channelNumbers] ?: true, dense = p[Keys.dense] ?: false)
+        LookPrefs(channelNumbers = p[Keys.channelNumbers] ?: true, dense = p[Keys.dense] ?: false, startChooser = p[Keys.startChooser] ?: true)
     }.distinctUntilChanged()
 
     suspend fun saveLookPrefs(prefs: LookPrefs) {
         context.dataStore.edit {
             it[Keys.channelNumbers] = prefs.channelNumbers
             it[Keys.dense] = prefs.dense
+            it[Keys.startChooser] = prefs.startChooser
         }
     }
 

@@ -86,7 +86,8 @@ fun SettingsScreen(vm: MainViewModel, shown: Library, modifier: Modifier) {
         if (wide) {
             Row(Modifier.fillMaxSize()) {
                 SectionList(vm, section ?: SettingsSection.LISTS, Modifier.width(300.dp).fillMaxHeight())
-                Section(vm, lib, section ?: SettingsSection.LISTS, back = null, Modifier.weight(1f).fillMaxHeight())
+                // A line of text wider than this is hard to read on the 14.6" screen.
+                Section(vm, lib, section ?: SettingsSection.LISTS, back = null, Modifier.weight(1f).fillMaxHeight().widthIn(max = 960.dp))
             }
         } else if (section == null) {
             SectionList(vm, null, Modifier.fillMaxSize())
@@ -364,6 +365,13 @@ private fun PlayerSection(vm: MainViewModel) {
 @Composable
 private fun LookSection(vm: MainViewModel) {
     val look by vm.lookPrefs.collectAsStateWithLifecycle()
+    Card {
+        SwitchRow(
+            "Açılışta seçim ekranı",
+            "Uygulama Canlı TV, Filmler ve Diziler seçimiyle açılır. Kapalıyken doğrudan Canlı TV açılır ve son kanal başlar.",
+            look.startChooser,
+        ) { vm.saveLookPrefs(look.copy(startChooser = it)) }
+    }
     Card {
         SwitchRow("Kanal numaraları", "Canlı listede kanalın sırası.", look.channelNumbers) {
             vm.saveLookPrefs(look.copy(channelNumbers = it))

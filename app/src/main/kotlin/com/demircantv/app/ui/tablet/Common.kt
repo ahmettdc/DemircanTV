@@ -1,9 +1,5 @@
 package com.demircantv.app.ui.tablet
 
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.layout.fillMaxWidth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -17,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -40,6 +37,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -182,8 +182,8 @@ fun LiveBadge() {
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .background(Dtv.Live)
-            .padding(horizontal = 8.dp)
-            .height(22.dp),
+            .heightIn(min = 22.dp) // not a fixed height: a larger font size cut "CANLI"
+            .padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("CANLI", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)

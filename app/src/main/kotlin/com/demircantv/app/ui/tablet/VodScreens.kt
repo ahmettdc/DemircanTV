@@ -1,18 +1,13 @@
 package com.demircantv.app.ui.tablet
 
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.BoxWithConstraints
-import com.demircantv.app.data.WatchProgress
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -20,15 +15,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -47,6 +46,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.demircantv.app.R
+import com.demircantv.app.data.WatchProgress
 import com.demircantv.app.ui.MainViewModel
 import com.demircantv.app.ui.theme.Dtv
 import com.demircantv.core.library.Library
@@ -185,7 +186,8 @@ private fun Poster(title: String, subtitle: String, image: String?, progress: Wa
                 fontSize = 16.sp,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(10.dp),
+                // Drawn under the picture in case there is none; the caption below is what is read out.
+                modifier = Modifier.padding(10.dp).clearAndSetSemantics { },
             )
             if (image != null) {
                 AsyncImage(model = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -248,13 +250,13 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
             }
             val info: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(series.title, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    Text(series.title, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     Text(
                         if (series.episodes.isEmpty()) series.group else "${seasons.size} sezon · ${series.episodes.size} bölüm · ${series.group}",
                         color = Dtv.Muted,
                         fontSize = 15.sp,
                     )
-                    Text("Özet ve oyuncular 3. aşamada TMDB'den gelecek.", color = Color(0xFF6F7C85), fontSize = 14.sp)
+                    Text("Özet ve oyuncular 3. aşamada TMDB'den gelecek.", color = Dtv.Muted, fontSize = 14.sp)
                 }
             }
             Text(

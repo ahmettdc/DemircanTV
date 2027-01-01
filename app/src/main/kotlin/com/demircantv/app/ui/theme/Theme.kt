@@ -21,7 +21,8 @@ object Dtv {
     val OnAccent = Color(0xFF101418)
     val AccentSoft = Color(0x2EFF6B45)
     val AccentText = Color(0xFFFFB8A3)
-    val Live = Color(0xFFE5322D)
+    /** White on it reads at 5:1 (the canvas red was 4.35:1). */
+    val Live = Color(0xFFD42A25)
     val Watched = Color(0xFF2FA84F)
     val Line = Color(0x2EFFFFFF)
 }

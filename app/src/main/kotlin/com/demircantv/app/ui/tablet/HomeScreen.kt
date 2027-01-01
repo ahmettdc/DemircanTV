@@ -1,11 +1,5 @@
 package com.demircantv.app.ui.tablet
 
-import androidx.compose.foundation.layout.widthIn
-import com.demircantv.app.data.Updater
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Badge
-import com.demircantv.app.data.SourceKind
-import com.demircantv.app.data.XtreamInfo
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,15 +15,22 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,8 +41,8 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +65,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.demircantv.app.BuildConfig
 import com.demircantv.app.R
 import com.demircantv.app.data.ImportState
+import com.demircantv.app.data.SourceKind
+import com.demircantv.app.data.Updater
+import com.demircantv.app.data.XtreamInfo
 import com.demircantv.app.ui.HomeTab
 import com.demircantv.app.ui.MainViewModel
 import com.demircantv.app.ui.theme.Dtv
@@ -223,7 +227,7 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         if (wide) {
             Row(Modifier.fillMaxSize()) {
                 list(Modifier.weight(0.46f).fillMaxHeight())
-                PlayerPane(vm, favorites, compact = false, Modifier.weight(0.54f).fillMaxHeight().padding(16.dp))
+                PlayerPane(vm, favorites, compact = false, Modifier.weight(0.54f).fillMaxHeight().padding(16.dp), lib)
             }
         } else {
             Column(Modifier.fillMaxSize()) {
@@ -254,7 +258,7 @@ internal fun ChannelRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (dense) 52.dp else 64.dp)
+            .heightIn(min = if (dense) 52.dp else 64.dp) // grows with a larger font size instead of cutting the name
             .clip(RoundedCornerShape(12.dp))
             .background(if (playing) Dtv.AccentSoft else Dtv.Panel)
             .drawBehind { if (playing) drawRect(Dtv.Accent, Offset.Zero, Size(4.dp.toPx(), size.height)) }
@@ -284,7 +288,7 @@ internal fun ChannelRow(
 }
 
 @Composable
-private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boolean, modifier: Modifier) {
+private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boolean, modifier: Modifier, lib: Library? = null) {
     val ui by vm.player.ui.collectAsStateWithLifecycle()
     val importState by vm.importState.collectAsStateWithLifecycle()
     val channelId = vm.currentChannelId
@@ -355,7 +359,36 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boole
             else -> Unit
         }
         if (!compact) {
-            Spacer(Modifier.weight(1f, fill = false))
+            // Side by side, the room under the picture holds the favourites: one tap away.
+            val favs = remember(lib, favorites) { lib?.channels?.filter { it.id in favorites }.orEmpty() }
+            if (favs.isNotEmpty()) {
+                Text("Favoriler", color = Dtv.TextSoft, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(170.dp),
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(favs, key = { it.id }) { ch ->
+                        val on = ch.id == channelId
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .heightIn(min = 56.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (on) Dtv.AccentSoft else Dtv.Panel)
+                                .clickable { vm.playChannel(ch) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            ChannelLogo(ch.name, ch.logo, size = 36.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(ch.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             Text("Dokun: oynat · basılı tut: kategori ve kaynaklar · görüntüye dokun: tam ekran", color = Dtv.Muted, fontSize = 14.sp)
         }
     }

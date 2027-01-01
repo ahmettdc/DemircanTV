@@ -10,17 +10,6 @@ import com.demircantv.core.util.Redact
 import com.demircantv.core.util.StreamSniffer
 import com.demircantv.core.util.StreamSniffer.Kind
 import com.demircantv.core.util.XtreamUrls
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import okhttp3.CookieJar
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Interceptor
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okio.Buffer
-import org.json.JSONObject
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
@@ -29,6 +18,21 @@ import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.CookieJar
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okio.Buffer
+import org.json.JSONObject
 
 /** Many providers only serve players they know; VLC is the one almost all of them accept. */
 const val VLC_USER_AGENT = "VLC/3.0.21 LibVLC/3.0.21"
@@ -59,7 +63,27 @@ class ConnectionTest(private val appAgent: String) {
     private val jar = MemoryCookieJar()
     private val gated = client(jar, gate = true)
 
-    suspend fun run(url: String, title: String, out: (String) -> Unit) = withContext(Dispatchers.IO) {
+    /** The request on the wire: "Durdur" cancels it, or a read that hangs would go on after the dialog closed. */
+    @Volatile private var current: Call? = null
+
+    private fun call(client: OkHttpClient, request: Request): Call = client.newCall(request).also { current = it }
+
+    suspend fun run(url: String, title: String, out: (String) -> Unit) = coroutineScope {
+        val stopper = launch {
+            try {
+                awaitCancellation()
+            } finally {
+                current?.cancel()
+            }
+        }
+        try {
+            test(url, title, out)
+        } finally {
+            stopper.cancel()
+        }
+    }
+
+    private suspend fun test(url: String, title: String, out: (String) -> Unit) = withContext(Dispatchers.IO) {
         fun say(line: String) = out(Redact.text(XtreamUrls.mask(line, url)))
 
         say("DemircanTV ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE} · ${Build.MODEL}")
@@ -107,7 +131,7 @@ class ConnectionTest(private val appAgent: String) {
         val api = "${parts.base}/player_api.php?username=${enc(parts.user)}&password=${enc(parts.pass)}"
         recorder.take()
         val body = try {
-            gated.newCall(Request.Builder().url(api).header("User-Agent", appAgent).build()).execute().use { r ->
+            call(gated, Request.Builder().url(api).header("User-Agent", appAgent).build()).execute().use { r ->
                 if (!r.isSuccessful) {
                     say("$label: HTTP ${r.code}")
                     return null
@@ -160,7 +184,7 @@ class ConnectionTest(private val appAgent: String) {
         recorder.take()
         val started = System.nanoTime()
         val result = try {
-            client.newCall(Request.Builder().url(url).header("User-Agent", agent).build()).execute().use { read(it, started) }
+            call(client, Request.Builder().url(url).header("User-Agent", agent).build()).execute().use { read(it, started) }
         } catch (e: IOException) {
             "${failure(e)} (${seconds(started)})"
         } catch (e: IllegalArgumentException) {

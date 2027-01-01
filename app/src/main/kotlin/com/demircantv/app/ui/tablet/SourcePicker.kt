@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,7 +67,7 @@ fun SourcePicker(vm: MainViewModel) {
     Dialog(onDismissRequest = vm::closeSourcePicker, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier
-                .widthIn(max = 680.dp)
+                .widthIn(max = 760.dp)
                 .padding(16.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(Dtv.Panel)
@@ -111,7 +112,7 @@ fun SourcePicker(vm: MainViewModel) {
                                     s.failed -> Text("son denemede açılmadı", color = Dtv.AccentText, fontSize = 14.sp)
                                 }
                             }
-                            Text(s.name, color = Dtv.TextSoft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(s.name, color = Dtv.TextSoft, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (s.host.isNotEmpty()) Text(s.host, color = Dtv.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         IconButton(onClick = { vm.raiseSource(channel, s.key) }, enabled = i > 0) {
@@ -152,15 +153,20 @@ fun SourceChip(vm: MainViewModel, color: Color, fontSize: Int) {
         return
     }
     val mode = if (ui.manual) " · elle" else ""
-    Text(
-        "${ui.sourceLabel} · ${ui.sourceIndex + 1}/${ui.sourceCount} kaynak$mode  ▾",
-        color = color,
-        fontSize = fontSize.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0x1FFFFFFF))
-            .clickable { vm.openSourcePicker() }
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-    )
+    // The touch area is 48 dp tall; the chip drawn in it stays small.
+    Box(
+        Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClickLabel = "Kaynakları aç") { vm.openSourcePicker() },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            "${ui.sourceLabel} · ${ui.sourceIndex + 1}/${ui.sourceCount} kaynak$mode  ▾",
+            color = color,
+            fontSize = fontSize.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0x1FFFFFFF))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
 }

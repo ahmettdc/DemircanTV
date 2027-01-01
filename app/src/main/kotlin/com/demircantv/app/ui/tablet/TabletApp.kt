@@ -35,7 +35,7 @@ fun TabletApp(vm: MainViewModel) {
     // so nothing plays unseen.
     val mini = ui.active && ui.isLive && when (screen) {
         Screen.Home -> vm.tab != HomeTab.LIVE
-        is Screen.SeriesDetail, Screen.Import -> true
+        is Screen.SeriesDetail, Screen.Import, Screen.Start -> true
         else -> false
     }
     // Each screen keeps its search, filters and scroll while another is open (full screen, a series).
@@ -50,6 +50,7 @@ fun TabletApp(vm: MainViewModel) {
                         }
                         Screen.Onboarding -> OnboardingScreen(vm)
                         Screen.Import -> ImportScreen(vm)
+                        Screen.Start -> StartScreen(vm)
                         Screen.Home -> HomeScreen(vm)
                         Screen.Player -> PlayerScreen(vm)
                         is Screen.SeriesDetail -> SeriesScreen(vm, screen.seriesId)

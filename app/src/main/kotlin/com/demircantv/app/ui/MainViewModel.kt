@@ -61,6 +61,8 @@ sealed interface Screen {
     data object Loading : Screen
     data object Onboarding : Screen
     data object Import : Screen
+    /** Canlı TV, Filmler or Diziler: where a fresh start begins. */
+    data object Start : Screen
     data object Home : Screen
     data object Player : Screen
     data class SeriesDetail(val seriesId: String) : Screen
@@ -235,8 +237,14 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             when {
                 config == null -> screen = Screen.Onboarding
                 repo.loadCached(config) -> {
+                    // Back after Android closed the app: where it was. A fresh start: the choice first,
+                    // and nothing plays until one is made.
+                    val returning = saved.contains(KEY_TAB)
                     screen = Screen.Home
-                    if (!restoreAfterRestart()) resumeLastChannel()
+                    if (!restoreAfterRestart()) {
+                        if (!returning && settings.lookPrefs.first().startChooser) screen = Screen.Start
+                        else resumeLastChannel()
+                    }
                     if (config.refreshOnStart) startRefresh(config)
                 }
                 else -> {
@@ -341,6 +349,13 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     }
 
     /** Changes the address or login of the list in use. */
+    /** A choice on the start screen: that tab; live starts the last channel, as the app used to at start. */
+    fun chooseStart(choice: HomeTab) {
+        tab = choice
+        screen = Screen.Home
+        if (choice == HomeTab.LIVE && currentChannelId == null) viewModelScope.launch { resumeLastChannel() }
+    }
+
     fun changePlaylist() {
         editingList = playlist.value
         formSession++
@@ -777,7 +792,8 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     val canGoBack: Boolean
         get() = when (screen) {
             Screen.Player, is Screen.SeriesDetail -> true
-            Screen.Home -> tab != HomeTab.LIVE
+            Screen.Home -> tab != HomeTab.LIVE || lookPrefs.value.startChooser
+            Screen.Start -> false
             Screen.Onboarding -> playlist.value != null
             Screen.Import -> library.value != null
             Screen.Loading -> false
@@ -793,7 +809,9 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
                 saved.remove<String>(KEY_SERIES)
                 screen = Screen.Home
             }
-            Screen.Home -> tab = HomeTab.LIVE
+            // With the start screen, back from any tab goes to it; live goes on in the small player.
+            Screen.Home -> if (lookPrefs.value.startChooser) screen = Screen.Start else tab = HomeTab.LIVE
+            Screen.Start -> Unit
             Screen.Onboarding, Screen.Import -> screen = Screen.Home
             Screen.Loading -> Unit
         }

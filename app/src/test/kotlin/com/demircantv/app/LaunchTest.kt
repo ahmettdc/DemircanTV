@@ -4,6 +4,8 @@ import com.demircantv.app.data.PlaylistConfig
 import com.demircantv.app.data.SourceKind
 import com.demircantv.app.data.ParentalPrefs
 import com.demircantv.app.ui.SettingsSection
+import com.demircantv.app.ui.HomeTab
+import com.demircantv.app.ui.Screen
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsEnabled
@@ -44,6 +46,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -317,6 +320,51 @@ class LaunchTest {
                 }
             }.apply { start(); join(10_000) }
             secondDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun theStartScreenOffersLiveFilmsAndSeries() {
+        waitFor("Liste ekle")
+        loadSample()
+        // Back from the tabs goes to the choice a fresh start opens on.
+        compose.runOnUiThread { vm.back() }
+        waitFor("Ne izleyelim?")
+        waitFor("4 kanal")
+        shot("00-giris")
+        compose.onNodeWithText("Filmler").performClick()
+        compose.waitUntil(5_000) { vm.screen == Screen.Home && vm.tab == HomeTab.MOVIES }
+        waitFor("2 film")
+        compose.runOnUiThread { vm.back() }
+        waitFor("Ne izleyelim?")
+        compose.onNodeWithText("Diziler").performClick()
+        compose.waitUntil(5_000) { vm.screen == Screen.Home && vm.tab == HomeTab.SERIES }
+        compose.runOnUiThread { vm.back() }
+        waitFor("Ne izleyelim?")
+        compose.onNodeWithText("Canlı TV").performClick()
+        compose.waitUntil(5_000) { vm.screen == Screen.Home && vm.tab == HomeTab.LIVE }
+        waitFor("Show TV")
+    }
+
+    @Test
+    fun largeTextGrowsTheRowsInsteadOfCuttingThem() {
+        waitFor("Liste ekle")
+        loadSample()
+        try {
+            RuntimeEnvironment.setFontScale(1.3f)
+            compose.activityRule.scenario.recreate()
+            waitFor("Show TV")
+            compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }) }
+            waitFor("CANLI")
+            shot("20-buyuk-yazi")
+            // A dense row is 52 dp; at 1.3 its two lines need more, and the row takes it.
+            val density = compose.activity.resources.displayMetrics.density
+            val row = channelRow("Habertürk").fetchSemanticsNode()
+            val texts = compose.onAllNodes(hasText("Habertürk") and hasAnyAncestor(isChannelRow()), useUnmergedTree = true).fetchSemanticsNodes()
+            assertTrue("row ${row.boundsInRoot.height / density} dp", row.boundsInRoot.height / density >= 64f)
+            assertTrue(texts.all { it.boundsInRoot.bottom <= row.boundsInRoot.bottom + 0.5f })
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
         }
     }
 

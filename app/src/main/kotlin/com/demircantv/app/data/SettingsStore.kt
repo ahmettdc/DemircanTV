@@ -15,6 +15,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.demircantv.core.classify.GroupOverride
 import com.demircantv.core.library.CategoryEdits
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.MutablePreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
@@ -155,6 +158,13 @@ class SettingsStore(private val context: Context) {
 
     private val box = SecretBox("demircantv.playlist")
 
+    /**
+     * Every write goes through here. DataStore runs a change in the context of whoever asked for it,
+     * so a change asked for from the screen would run on the main thread: here it runs in the background.
+     */
+    private suspend fun edit(change: suspend (MutablePreferences) -> Unit): Preferences =
+        withContext(Dispatchers.IO) { context.dataStore.edit(change) }
+
     private object Keys {
         val playlistName = stringPreferencesKey("playlist_name")
         val playlistSource = stringPreferencesKey("playlist_source_enc")
@@ -207,7 +217,7 @@ class SettingsStore(private val context: Context) {
 
     /** [hash] null takes the PIN away, and with it every lock. */
     suspend fun setPin(hash: String?) {
-        context.dataStore.edit {
+        edit {
             if (hash == null) {
                 it.remove(Keys.pinHash)
                 it.remove(Keys.lockedGroups)
@@ -218,14 +228,14 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setLocked(group: String, locked: Boolean) {
-        context.dataStore.edit {
+        edit {
             val now = it[Keys.lockedGroups].orEmpty()
             it[Keys.lockedGroups] = if (locked) now + group else now - group
         }
     }
 
     suspend fun setHideLocked(hide: Boolean) {
-        context.dataStore.edit { it[Keys.hideLocked] = hide }
+        edit { it[Keys.hideLocked] = hide }
     }
 
     val choices: Flow<LibraryChoices> = context.dataStore.data.map { p ->
@@ -243,7 +253,7 @@ class SettingsStore(private val context: Context) {
 
     /** Hides a group of the list everywhere, or shows it again. */
     suspend fun setGroupHidden(group: String, hidden: Boolean) {
-        context.dataStore.edit { p ->
+        edit { p ->
             val kept = p[Keys.groupTypes].orEmpty().filterNot { it.substringAfter('\t') == group }
             p[Keys.groupTypes] = if (hidden) (kept + "${GroupOverride.HIDDEN.name}\t$group").toSet() else kept.toSet()
         }
@@ -251,14 +261,14 @@ class SettingsStore(private val context: Context) {
 
     /** A split-off source (by SourceKey) is a channel of its own, or goes back to its channel. */
     suspend fun setSplit(key: String, split: Boolean) {
-        context.dataStore.edit { p ->
+        edit { p ->
             val now = p[Keys.splitSources].orEmpty()
             p[Keys.splitSources] = if (split) now + key else now - key
         }
     }
 
     suspend fun clearSplits() {
-        context.dataStore.edit { it.remove(Keys.splitSources) }
+        edit { it.remove(Keys.splitSources) }
     }
 
     val categories: Flow<CategoryEdits> = context.dataStore.data.map { p ->
@@ -275,7 +285,7 @@ class SettingsStore(private val context: Context) {
 
     suspend fun saveCategories(edits: CategoryEdits) {
         fun lines(map: Map<String, Set<String>>) = map.flatMap { (id, set) -> set.map { "$id\t$it" } }.toSet()
-        context.dataStore.edit {
+        edit {
             it[Keys.customCategories] = edits.custom.joinToString("\n")
             it[Keys.categoryAdded] = lines(edits.added)
             it[Keys.categoryRemoved] = lines(edits.removed)
@@ -294,7 +304,7 @@ class SettingsStore(private val context: Context) {
     }.distinctUntilChanged()
 
     suspend fun savePlayerPrefs(prefs: PlayerPrefs) {
-        context.dataStore.edit {
+        edit {
             it[Keys.resume] = prefs.resume
             it[Keys.autoFailover] = prefs.autoFailover
             it[Keys.matchFrameRate] = prefs.matchFrameRate
@@ -309,7 +319,7 @@ class SettingsStore(private val context: Context) {
     }.distinctUntilChanged()
 
     suspend fun saveLookPrefs(prefs: LookPrefs) {
-        context.dataStore.edit {
+        edit {
             it[Keys.channelNumbers] = prefs.channelNumbers
             it[Keys.dense] = prefs.dense
             it[Keys.startChooser] = prefs.startChooser
@@ -321,7 +331,7 @@ class SettingsStore(private val context: Context) {
     }.distinctUntilChanged()
 
     suspend fun saveEpgPrefs(prefs: EpgPrefs) {
-        context.dataStore.edit {
+        edit {
             it[Keys.epgEnabled] = prefs.enabled
             it[Keys.epgShift] = prefs.shiftMinutes
         }
@@ -333,7 +343,7 @@ class SettingsStore(private val context: Context) {
     }.distinctUntilChanged()
 
     suspend fun addReminder(r: Reminder) {
-        context.dataStore.edit { p ->
+        edit { p ->
             val kept = p[Keys.reminders].orEmpty().filterNot { parseReminder(it)?.key == r.key }
             val line = listOf(r.channelId, r.start.toString(), r.stop.toString(), r.channelName, r.title).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
             p[Keys.reminders] = (kept + line).takeLast(MAX_REMINDERS).toSet()
@@ -341,12 +351,12 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun removeReminder(key: String) {
-        context.dataStore.edit { p -> p[Keys.reminders] = p[Keys.reminders].orEmpty().filterNot { parseReminder(it)?.key == key }.toSet() }
+        edit { p -> p[Keys.reminders] = p[Keys.reminders].orEmpty().filterNot { parseReminder(it)?.key == key }.toSet() }
     }
 
     /** Drops reminders whose programme has started (and lines that cannot be read). */
     suspend fun pruneReminders(now: Long) {
-        context.dataStore.edit { p ->
+        edit { p ->
             val all = p[Keys.reminders] ?: return@edit
             val kept = all.filter { line -> parseReminder(line)?.let { it.start > now } == true }.toSet()
             if (kept.size != all.size) p[Keys.reminders] = kept
@@ -362,20 +372,20 @@ class SettingsStore(private val context: Context) {
     val autoUpdate: Flow<Boolean> = context.dataStore.data.map { it[Keys.autoUpdate] ?: true }.distinctUntilChanged()
 
     suspend fun setAutoUpdate(on: Boolean) {
-        context.dataStore.edit { it[Keys.autoUpdate] = on }
+        edit { it[Keys.autoUpdate] = on }
     }
 
     val updateCheckedAt: Flow<Long> = context.dataStore.data.map { it[Keys.updateCheckedAt] ?: 0L }
 
     suspend fun setUpdateCheckedAt(at: Long) {
-        context.dataStore.edit { it[Keys.updateCheckedAt] = at }
+        edit { it[Keys.updateCheckedAt] = at }
     }
 
     /** The full-screen player's gesture help was shown once. */
     val gesturesSeen: Flow<Boolean> = context.dataStore.data.map { it[Keys.gesturesSeen] ?: false }.distinctUntilChanged()
 
     suspend fun setGesturesSeen(seen: Boolean) {
-        context.dataStore.edit { it[Keys.gesturesSeen] = seen }
+        edit { it[Keys.gesturesSeen] = seen }
     }
 
     /** Film or episode id → where it was left. */
@@ -385,7 +395,7 @@ class SettingsStore(private val context: Context) {
 
     /** [episode]: the series id, season and number when [id] is an episode. */
     suspend fun saveProgress(id: String, positionMs: Long, durationMs: Long, episode: Triple<String, Int, Int>? = null) {
-        context.dataStore.edit { p ->
+        edit { p ->
             val kept = p[Keys.watchProgress].orEmpty().mapNotNull(::parseProgress).filter { it.first != id }
                 .sortedByDescending { it.second.savedAt }.take(MAX_PROGRESS - 1)
             val now = WatchProgress(
@@ -397,6 +407,28 @@ class SettingsStore(private val context: Context) {
                 number = episode?.third ?: 0,
             )
             p[Keys.watchProgress] = (kept + (id to now)).map { (key, w) -> progressLine(key, w) }.toSet()
+        }
+    }
+
+    /**
+     * Marks films or episodes watched to the end, or ([watched] false) takes their marks and places
+     * off. [items]: id → the episode's series id, season and number (null for a film), in watching
+     * order: the last one counts as the last watched, so "İzlemeye devam et" offers the one after it.
+     */
+    suspend fun setWatched(items: List<Pair<String, Triple<String, Int, Int>?>>, watched: Boolean) {
+        if (items.isEmpty()) return
+        edit { p ->
+            val old = p[Keys.watchProgress].orEmpty().mapNotNull(::parseProgress).toMap()
+            val ids = items.mapTo(HashSet()) { it.first }
+            val kept = old.filterKeys { it !in ids }.toList()
+            val now = System.currentTimeMillis()
+            val marked = if (!watched) emptyList() else items.mapIndexed { i, (id, episode) ->
+                // The length is kept where it is known; a mark alone counts as the whole of it.
+                val length = old[id]?.durationMs?.takeIf { it > 0 } ?: MARKED_LENGTH
+                id to WatchProgress(length, length, now - (items.size - 1 - i), episode?.first, episode?.second ?: 0, episode?.third ?: 0)
+            }
+            p[Keys.watchProgress] = (kept + marked).sortedByDescending { it.second.savedAt }.take(MAX_PROGRESS)
+                .map { (key, w) -> progressLine(key, w) }.toSet()
         }
     }
 
@@ -423,7 +455,7 @@ class SettingsStore(private val context: Context) {
     val dismissedContinue: Flow<Set<String>> = context.dataStore.data.map { it[Keys.dismissedContinue].orEmpty() }.distinctUntilChanged()
 
     suspend fun dismissContinue(key: String) {
-        context.dataStore.edit { p ->
+        edit { p ->
             val now = p[Keys.dismissedContinue].orEmpty()
             p[Keys.dismissedContinue] = (now.toList().takeLast(MAX_DISMISSED - 1) + key).toSet()
         }
@@ -464,7 +496,7 @@ class SettingsStore(private val context: Context) {
 
     /** [keys] null forgets the order, so the quality order applies again. */
     suspend fun setSourceOrder(channelId: String, keys: List<String>?) {
-        context.dataStore.edit {
+        edit {
             val kept = it[Keys.sourceOrder].orEmpty().filterNot { line -> line.substringBeforeLast('\t') == channelId }
             it[Keys.sourceOrder] = if (keys.isNullOrEmpty()) kept.toSet() else (kept + "$channelId\t${keys.joinToString(",")}").toSet()
         }
@@ -487,7 +519,7 @@ class SettingsStore(private val context: Context) {
 
     /** [change] gets the lists and the id of the one in use, and gives them back changed. */
     private suspend fun editLists(change: (List<PlaylistConfig>, String?) -> Pair<List<PlaylistConfig>, String?>) {
-        context.dataStore.edit { p ->
+        edit { p ->
             val raw = RawLists(p[Keys.playlists], p[Keys.activePlaylist], legacy(p))
             val before = raw.decode()
             val current = raw.active?.takeIf { id -> before.any { it.id == id } } ?: before.firstOrNull()?.id
@@ -533,7 +565,7 @@ class SettingsStore(private val context: Context) {
      * replacing lists with the same id.
      */
     suspend fun restore(values: Map<String, Any>, secrets: JSONObject?) {
-        context.dataStore.edit { p ->
+        edit { p ->
             p.asMap().keys.filter { it.name !in NOT_IN_BACKUP }.forEach { p.remove(it) }
             values.forEach { (name, value) ->
                 if (name in NOT_IN_BACKUP) return@forEach
@@ -570,14 +602,14 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun toggleFavorite(channelId: String) {
-        context.dataStore.edit {
+        edit {
             val current = it[Keys.favorites] ?: emptySet()
             it[Keys.favorites] = if (channelId in current) current - channelId else current + channelId
         }
     }
 
     suspend fun setLastChannel(channelId: String) {
-        context.dataStore.edit { p ->
+        edit { p ->
             val before = p[Keys.recentChannels]?.split('\n')?.filter { it.isNotEmpty() } ?: listOfNotNull(p[Keys.lastChannel])
             p[Keys.lastChannel] = channelId
             // Ids are made by the app from names and addresses; a line break would split one in two.
@@ -637,6 +669,8 @@ class SettingsStore(private val context: Context) {
 
     private companion object {
         const val MAX_PROGRESS = 500
+        /** The length of a film or episode marked watched by hand before it was ever played. */
+        private const val MARKED_LENGTH = 1L
         const val MAX_DISMISSED = 100
         const val MAX_RECENT = 20
     }

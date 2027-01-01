@@ -978,6 +978,16 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         }
     }
 
+    /** A film marked watched, or its mark taken off, by hand. */
+    fun setWatched(movie: Movie, watched: Boolean) {
+        viewModelScope.launch { settings.setWatched(listOf(movie.id to null), watched) }
+    }
+
+    /** Episodes (in watching order) marked watched, or their marks taken off, by hand. */
+    fun setWatched(series: Series, episodes: List<Episode>, watched: Boolean) {
+        viewModelScope.launch { settings.setWatched(episodes.map { it.id to Triple(series.id, it.season, it.number) }, watched) }
+    }
+
     fun playEpisode(series: Series, episode: Episode) {
         guard(isLocked(series), series.title) { startEpisode(series, episode) }
     }

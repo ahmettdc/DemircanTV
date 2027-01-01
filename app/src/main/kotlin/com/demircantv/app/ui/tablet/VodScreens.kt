@@ -1,6 +1,11 @@
 package com.demircantv.app.ui.tablet
 
 import androidx.compose.foundation.background
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -86,7 +91,17 @@ fun MoviesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
         },
         modifier = modifier,
     ) { m ->
-        Poster(m.title, m.year?.toString() ?: m.group, m.poster, progress[m.id]) { vm.playMovie(m) }
+        var menu by remember { mutableStateOf(false) }
+        val watched = progress[m.id]?.finished == true
+        Box {
+            Poster(m.title, m.year?.toString() ?: m.group, m.poster, progress[m.id], onLongPress = { menu = true }) { vm.playMovie(m) }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Dtv.Panel) {
+                WatchedMenuItem(watched) {
+                    menu = false
+                    vm.setWatched(m, !watched)
+                }
+            }
+        }
     }
 }
 
@@ -169,8 +184,8 @@ private fun <T> VodGrid(
 }
 
 @Composable
-private fun Poster(title: String, subtitle: String, image: String?, progress: WatchProgress?, onClick: () -> Unit) {
-    Column(Modifier.clickable(onClick = onClick)) {
+private fun Poster(title: String, subtitle: String, image: String?, progress: WatchProgress?, onLongPress: (() -> Unit)? = null, onClick: () -> Unit) {
+    Column(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongPress, onLongClickLabel = if (onLongPress != null) "İzlendi işareti" else null)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -199,6 +214,21 @@ private fun Poster(title: String, subtitle: String, image: String?, progress: Wa
         Text(subtitle, color = Dtv.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
+
+/** "İzlendi olarak işaretle" or "İzlendi işaretini kaldır". */
+@Composable
+private fun WatchedMenuItem(watched: Boolean, onClick: () -> Unit) = DropdownMenuItem(
+    text = { Text(if (watched) "İzlendi işaretini kaldır" else "İzlendi olarak işaretle", color = Color.White, fontSize = 16.sp) },
+    leadingIcon = {
+        Icon(
+            painterResource(if (watched) R.drawable.ic_check_circle_outline else R.drawable.ic_check_circle),
+            contentDescription = null,
+            tint = if (watched) Dtv.TextSoft else Dtv.Watched,
+        )
+    },
+    onClick = onClick,
+    modifier = Modifier.heightIn(min = 52.dp),
+)
 
 /** A ✓ for watched (at [modifier]), or a bar for how far it got (at [barAt]). */
 @Composable
@@ -318,55 +348,102 @@ fun SeriesScreen(vm: MainViewModel, seriesId: String) {
                 selected = season.toString(),
                 onSelect = { key -> key?.toIntOrNull()?.let { picked = it } },
             )
+            val inSeason = seasons[season].orEmpty()
+            val watchedCount = inSeason.count { progress[it.id]?.finished == true }
+            val allWatched = inSeason.isNotEmpty() && watchedCount == inSeason.size
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${inSeason.size} bölümden $watchedCount izlendi", color = Dtv.Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { vm.setWatched(series, inSeason, !allWatched) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(
+                        painterResource(if (allWatched) R.drawable.ic_check_circle_outline else R.drawable.ic_check_circle),
+                        contentDescription = null,
+                        tint = if (allWatched) Dtv.TextSoft else Dtv.Watched,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (allWatched) "Sezonun işaretlerini kaldır" else "Sezonu izlendi işaretle", color = Dtv.TextSoft)
+                }
+            }
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(bottom = LocalBottomInset.current),
                 modifier = Modifier.weight(1f),
             ) {
-                items(seasons[season].orEmpty(), key = { it.id }) { ep ->
+                items(inSeason, key = { it.id }) { ep ->
                     val watch = progress[ep.id]
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(68.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Dtv.Panel)
-                            .clickable { vm.playEpisode(series, ep) }
-                            .padding(horizontal = 14.dp),
-                    ) {
-                        Box(
-                            Modifier.size(width = 92.dp, height = 52.dp).clip(RoundedCornerShape(8.dp))
-                                .background(Brush.linearGradient(listOf(Color(0xFF1B6E8C), Color(0xFF0B0F12)))),
-                            contentAlignment = Alignment.BottomStart,
+                    val watched = watch?.finished == true
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Dtv.Panel)
+                                .combinedClickable(onClickLabel = "Oynat", onLongClickLabel = "İzlendi seçenekleri", onLongClick = { menu = true }) { vm.playEpisode(series, ep) }
+                                .padding(start = 14.dp, end = 4.dp),
                         ) {
-                            Text("B${ep.number}", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, modifier = Modifier.padding(6.dp))
-                            if (watch != null && !watch.finished) WatchMarks(watch, Modifier, Modifier.align(Alignment.BottomStart))
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "B${ep.number} · ${ep.title}",
-                                color = if (watch?.finished == true) Dtv.TextSoft else Color.White,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            when {
-                                watch == null -> Unit
-                                watch.finished -> Text("İzlendi", color = Dtv.Watched, fontSize = 14.sp)
-                                watch.resumeAtMs > 0 -> Text(
-                                    "Kaldığın yer: ${minutes(watch.positionMs)} / ${minutes(watch.durationMs)} dk",
-                                    color = Dtv.Muted,
-                                    fontSize = 14.sp,
+                            Box(
+                                Modifier.size(width = 92.dp, height = 52.dp).clip(RoundedCornerShape(8.dp))
+                                    .background(Brush.linearGradient(listOf(Color(0xFF1B6E8C), Color(0xFF0B0F12)))),
+                                contentAlignment = Alignment.BottomStart,
+                            ) {
+                                Text("B${ep.number}", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, modifier = Modifier.padding(6.dp))
+                                Icon(
+                                    painterResource(R.drawable.ic_play),
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.align(Alignment.Center).size(24.dp),
+                                )
+                                if (watch != null && !watch.finished) WatchMarks(watch, Modifier, Modifier.align(Alignment.BottomStart))
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "B${ep.number} · ${ep.title}",
+                                    color = if (watch?.finished == true) Dtv.TextSoft else Color.White,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                when {
+                                    watch == null -> Unit
+                                    watch.finished -> Text("İzlendi", color = Dtv.Watched, fontSize = 14.sp)
+                                    watch.resumeAtMs > 0 -> Text(
+                                        "Kaldığın yer: ${minutes(watch.positionMs)} / ${minutes(watch.durationMs)} dk",
+                                        color = Dtv.Muted,
+                                        fontSize = 14.sp,
+                                    )
+                                }
+                            }
+                            // One touch marks it watched, or takes the mark off.
+                            IconButton(onClick = { vm.setWatched(series, listOf(ep), !watched) }, modifier = Modifier.size(48.dp)) {
+                                Icon(
+                                    painterResource(if (watched) R.drawable.ic_check_circle else R.drawable.ic_check_circle_outline),
+                                    contentDescription = if (watched) "B${ep.number}: izlendi işaretini kaldır" else "B${ep.number}: izlendi olarak işaretle",
+                                    tint = if (watched) Dtv.Watched else Dtv.Muted,
                                 )
                             }
                         }
-                        if (watch?.finished == true) {
-                            Icon(painterResource(R.drawable.ic_check_circle), contentDescription = "İzlendi", tint = Dtv.Watched)
-                        } else {
-                            Icon(painterResource(R.drawable.ic_play), contentDescription = "Oynat", tint = Dtv.Accent)
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Dtv.Panel) {
+                            WatchedMenuItem(watched) {
+                                menu = false
+                                vm.setWatched(series, listOf(ep), !watched)
+                            }
+                            val upTo = series.episodes.indexOfFirst { it.id == ep.id }
+                            if (upTo > 0) {
+                                DropdownMenuItem(
+                                    text = { Text("Buraya kadar hepsini izlendi işaretle", color = Color.White, fontSize = 16.sp) },
+                                    leadingIcon = { Icon(painterResource(R.drawable.ic_check_circle), contentDescription = null, tint = Dtv.Watched) },
+                                    onClick = {
+                                        menu = false
+                                        vm.setWatched(series, series.episodes.take(upTo + 1), true)
+                                    },
+                                    modifier = Modifier.heightIn(min = 52.dp),
+                                )
+                            }
                         }
                     }
                 }

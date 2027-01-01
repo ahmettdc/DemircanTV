@@ -199,12 +199,10 @@ class LaunchTest {
                 vm.categories.value?.custom?.forEach(vm::deleteCategory)
                 vm.resetCategory("Ulusal")
             }
-            Thread {
-                runBlocking {
-                    settings.setGroupHidden("Haber", false)
-                    withTimeoutOrNull(5_000) { settings.categories.first { it == CategoryEdits() } }
-                }
-            }.apply { start(); join(10_000) }
+            offMain {
+                settings.setGroupHidden("Haber", false)
+                withTimeoutOrNull(5_000) { settings.categories.first { it == CategoryEdits() } }
+            }
         }
     }
 
@@ -257,13 +255,11 @@ class LaunchTest {
         } finally {
             // The settings store outlives the test: leave no PIN behind for the next one.
             compose.runOnUiThread { vm.removePin(); vm.setHideLocked(false) }
-            Thread {
-                runBlocking {
-                    settings.setPin(null)
-                    settings.setHideLocked(false)
-                    withTimeoutOrNull(5_000) { settings.parental.first { it == ParentalPrefs() } }
-                }
-            }.apply { start(); join(10_000) }
+            offMain {
+                settings.setPin(null)
+                settings.setHideLocked(false)
+                withTimeoutOrNull(5_000) { settings.parental.first { it == ParentalPrefs() } }
+            }
         }
     }
 
@@ -278,13 +274,11 @@ class LaunchTest {
         File(secondDir, "playlist.m3u").writeText(SAMPLE_B)
         fun names() = vm.library.value!!.channels.map { it.name }
         try {
-            Thread {
-                runBlocking {
-                    settings.savePlaylist(PlaylistConfig("Ev listesi", "http://example.invalid/list.m3u", SourceKind.URL, false))
-                    settings.savePlaylist(second)
-                    settings.setActivePlaylist(PlaylistConfig.MAIN_ID)
-                }
-            }.apply { start(); join(10_000) }
+            offMain {
+                settings.savePlaylist(PlaylistConfig("Ev listesi", "http://example.invalid/list.m3u", SourceKind.URL, false))
+                settings.savePlaylist(second)
+                settings.setActivePlaylist(PlaylistConfig.MAIN_ID)
+            }
             compose.waitUntil(10_000) { vm.playlists.value.size == 2 && vm.playlist.value?.id == PlaylistConfig.MAIN_ID }
 
             compose.onNodeWithText("Ayarlar").performClick()
@@ -319,12 +313,10 @@ class LaunchTest {
             compose.runOnUiThread { vm.back() }
         } finally {
             // The settings store outlives the test: the next test starts with no list.
-            Thread {
-                runBlocking {
-                    settings.playlists.first().forEach { settings.deletePlaylist(it.id) }
-                    withTimeoutOrNull(5_000) { settings.playlists.first { it.isEmpty() } }
-                }
-            }.apply { start(); join(10_000) }
+            offMain {
+                settings.playlists.first().forEach { settings.deletePlaylist(it.id) }
+                withTimeoutOrNull(5_000) { settings.playlists.first { it.isEmpty() } }
+            }
             secondDir.deleteRecursively()
         }
     }
@@ -371,7 +363,7 @@ class LaunchTest {
             compose.runOnUiThread { vm.playPrevious() }
             compose.waitUntil(5_000) { vm.currentChannelId == channel("NTV").id }
             // On a thread of its own, as the other tests do: a write waited for on the main thread can stall the store.
-            Thread { runBlocking { settings.saveProgress(film.id, 30 * 60_000L, 150 * 60_000L) } }.apply { start(); join() }
+            offMain { settings.saveProgress(film.id, 30 * 60_000L, 150 * 60_000L) }
 
             compose.runOnUiThread { vm.back() }
             waitFor("İzlemeye devam et")
@@ -391,7 +383,7 @@ class LaunchTest {
             compose.onAllNodes(hasText("Show TV") and hasClickAction())[0].performClick()
             compose.waitUntil(5_000) { vm.screen == Screen.Home && vm.tab == HomeTab.LIVE && vm.currentChannelId == channel("Show TV").id }
         } finally {
-            Thread { runBlocking { withTimeoutOrNull(5_000) { settings.saveProgress(film.id, 0, 150 * 60_000L) } } }.apply { start(); join() }
+            offMain { withTimeoutOrNull(5_000) { settings.saveProgress(film.id, 0, 150 * 60_000L) } }
         }
     }
 
@@ -690,7 +682,7 @@ class LaunchTest {
         val film = vm.library.value!!.movies.first()
         val settings = (compose.activity.application as DemircanApp).container.settings
         // Off the main thread: the test runs on it, and the store's writes must not wait for it.
-        Thread { runBlocking { settings.saveProgress(film.id, positionMs = 25 * 60_000L, durationMs = 100 * 60_000L) } }.apply { start(); join(10_000) }
+        offMain { settings.saveProgress(film.id, positionMs = 25 * 60_000L, durationMs = 100 * 60_000L) }
         compose.waitUntil(5_000) { vm.watchProgress.value.containsKey(film.id) }
 
         compose.runOnUiThread { vm.playMovie(film) }
@@ -710,12 +702,10 @@ class LaunchTest {
         val series = vm.library.value!!.series.first()
         val (first, second) = series.episodes
         val settings = (compose.activity.application as DemircanApp).container.settings
-        Thread {
-            runBlocking {
-                settings.saveProgress(first.id, positionMs = 44 * 60_000L, durationMs = 45 * 60_000L)
-                settings.saveProgress(second.id, positionMs = 20 * 60_000L, durationMs = 45 * 60_000L)
-            }
-        }.apply { start(); join(10_000) }
+        offMain {
+            settings.saveProgress(first.id, positionMs = 44 * 60_000L, durationMs = 45 * 60_000L)
+            settings.saveProgress(second.id, positionMs = 20 * 60_000L, durationMs = 45 * 60_000L)
+        }
         compose.waitUntil(5_000) { vm.watchProgress.value.size >= 2 }
 
         compose.runOnUiThread { vm.openSeries(series) }
@@ -728,6 +718,51 @@ class LaunchTest {
         compose.runOnUiThread { vm.playNextEpisode() }
         assertEquals(series.id to second.id, vm.currentEpisode)
         assertEquals(19 * 60_000L + 55_000L, vm.player.ui.value.resumedFromMs) // the next one also starts where it was left
+    }
+
+    @Test
+    fun episodesAndFilmsCanBeMarkedWatchedByHand() {
+        waitFor("Liste ekle")
+        loadSample()
+        val lib = vm.library.value!!
+        val series = lib.series.first()
+        val (first, second, third) = series.episodes
+        val film = lib.movies.first { it.title.startsWith("Kara Şövalye") }
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        offMain { settings.setWatched((series.episodes.map { it.id } + film.id).map { it to null }, watched = false) }
+        fun watched(id: String) = vm.watchProgress.value[id]?.finished == true
+
+        compose.runOnUiThread { vm.openSeries(series) }
+        waitFor("2 bölümden 0 izlendi")
+        compose.onNodeWithContentDescription("B2: izlendi olarak işaretle").performClick()
+        compose.waitUntil(5_000) { watched(second.id) && !watched(first.id) }
+        waitFor("2 bölümden 1 izlendi")
+        compose.onNodeWithText("Sezonu izlendi işaretle").performClick()
+        compose.waitUntil(5_000) { watched(first.id) && watched(second.id) }
+        shot("29-elle-izlendi")
+        compose.onNodeWithText("Sezonun işaretlerini kaldır").performClick()
+        compose.waitUntil(5_000) { vm.watchProgress.value[first.id] == null && vm.watchProgress.value[second.id] == null }
+
+        // Long press: everything up to this episode, earlier seasons included.
+        compose.onNodeWithText("2. Sezon").performClick()
+        waitFor("1 bölümden 0 izlendi")
+        compose.onNodeWithText("B1 · ", substring = true).performTouchInput { longClick() }
+        waitFor("Buraya kadar hepsini izlendi işaretle")
+        shot("29-izlendi-menusu")
+        compose.onNodeWithText("Buraya kadar hepsini izlendi işaretle").performClick()
+        compose.waitUntil(5_000) { watched(first.id) && watched(second.id) && watched(third.id) }
+        // The last one marked counts as the last watched: the series is not offered again from its start.
+        assertTrue(vm.continueWatching.value.none { it.series?.id == series.id && it.episode?.id == first.id })
+
+        // A film: long press on its poster.
+        compose.runOnUiThread { vm.back() }
+        compose.onNodeWithText("Filmler").performClick()
+        compose.onNodeWithText(film.title).performTouchInput { longClick() }
+        compose.onNodeWithText("İzlendi olarak işaretle").performClick()
+        compose.waitUntil(5_000) { watched(film.id) }
+        compose.onNodeWithText(film.title).performTouchInput { longClick() }
+        compose.onNodeWithText("İzlendi işaretini kaldır").performClick()
+        compose.waitUntil(5_000) { vm.watchProgress.value[film.id] == null }
     }
 
     @Test
@@ -841,6 +876,16 @@ class LaunchTest {
         runBlocking { (compose.activity.application as DemircanApp).container.playlists.loadCached(PlaylistConfig("Test", "http://example.invalid/list.m3u", SourceKind.URL, false)) }
         compose.runOnUiThread { vm.finishImport() }
         waitFor("Show TV") // not "Listeden bir kanal seç": the settings store outlives a test, so an earlier test's last channel may start
+    }
+
+    /**
+     * Runs a settings write on a thread of its own while the main thread keeps running. The store
+     * runs a write made from the view model on the main thread, so a main thread blocked in a join
+     * could stall this write behind that one.
+     */
+    private fun offMain(block: suspend () -> Unit) {
+        val thread = Thread { runBlocking { block() } }.apply { start() }
+        compose.waitUntil(15_000) { !thread.isAlive }
     }
 
     private fun waitFor(text: String, substring: Boolean = false, description: Boolean = false) {

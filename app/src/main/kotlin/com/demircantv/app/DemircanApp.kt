@@ -6,6 +6,7 @@ import com.demircantv.app.data.CookieGateInterceptor
 import com.demircantv.app.data.MemoryCookieJar
 import com.demircantv.app.data.PlaylistRepository
 import com.demircantv.app.data.SettingsStore
+import com.demircantv.app.data.Updater
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -31,4 +32,11 @@ class AppContainer(app: Application) {
 
     val settings = SettingsStore(app)
     val playlists = PlaylistRepository(app, http, userAgent)
+    val updater = Updater(
+        context = app,
+        http = http,
+        infoUrl = BuildConfig.UPDATE_INFO_URL,
+        currentCode = BuildConfig.VERSION_CODE,
+        supported = !BuildConfig.DEBUG,
+    )
 }

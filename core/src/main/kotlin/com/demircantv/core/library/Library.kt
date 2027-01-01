@@ -94,7 +94,8 @@ object LibraryBuilder {
     fun build(
         playlist: Playlist,
         overrides: Map<String, GroupOverride> = emptyMap(),
-        splitUrls: Set<String> = emptySet(),
+        /** Sources split off their channel, by [com.demircantv.core.util.SourceKey]. */
+        splitKeys: Set<String> = emptySet(),
         /** Series that come ready made (an Xtream account's list), next to those built from episodes. */
         extraSeries: List<Series> = emptyList(),
         onStep: (BuildStep) -> Unit = {},
@@ -116,7 +117,7 @@ object LibraryBuilder {
         }
 
         onStep(BuildStep.MERGE)
-        val channels = SourceMerger.merge(live, splitUrls)
+        val channels = SourceMerger.merge(live, splitKeys)
 
         onStep(BuildStep.SERIES)
         val series = buildSeries(episodes) + extraSeries

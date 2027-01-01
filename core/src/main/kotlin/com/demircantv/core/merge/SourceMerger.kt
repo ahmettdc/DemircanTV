@@ -1,6 +1,7 @@
 package com.demircantv.core.merge
 
 import com.demircantv.core.util.Search
+import com.demircantv.core.util.SourceKey
 import com.demircantv.core.classify.ContentClassifier
 import com.demircantv.core.m3u.M3uEntry
 
@@ -39,11 +40,12 @@ data class Channel(
  *
  * Two entries are the same channel when they share a tvg-id (and both are, or both are not, "+1"),
  * or when their cleaned names match. Sources are ordered by quality, then by list order.
- * Addresses the user split off in Kaynaklar (splitUrls) stay channels of their own.
+ * Addresses the user split off in Kaynaklar (their [com.demircantv.core.util.SourceKey] in splitKeys)
+ * stay channels of their own.
  */
 object SourceMerger {
 
-    fun merge(entries: List<M3uEntry>, splitUrls: Set<String> = emptySet()): List<Channel> {
+    fun merge(entries: List<M3uEntry>, splitKeys: Set<String> = emptySet()): List<Channel> {
         val parent = IntArray(entries.size) { it }
         fun find(i: Int): Int {
             var x = i
@@ -75,7 +77,7 @@ object SourceMerger {
         val byId = HashMap<String, Int>()
         val byName = HashMap<String, Int>()
         entries.forEachIndexed { i, e ->
-            if (e.url in splitUrls) return@forEachIndexed
+            if (splitKeys.isNotEmpty() && SourceKey.of(e.url) in splitKeys) return@forEachIndexed
             idKey(e)?.let { k -> byId[k]?.let { union(i, it) } ?: byId.put(k, i) }
             val mk = matchKeys[i]
             if (mk.isNotEmpty()) byName[mk]?.let { union(i, it) } ?: byName.put(mk, i)

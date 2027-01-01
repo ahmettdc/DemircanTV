@@ -90,6 +90,13 @@ jobs:
             gh release create son-surum --target "$GITHUB_SHA" --title "Son sürüm $VERSION" --notes-file notes.md --prerelease
           fi
           gh release upload son-surum DemircanTV.apk --clobber
+          # The app's automatic update (Ayarlar › Hakkında) reads this. Only a signed APK can update
+          # an installed copy, and the file goes up after the APK, so it never names an APK not there yet.
+          if [ "${{ steps.key.outputs.signed }}" = "true" ]; then
+            printf '{"versionCode":%s,"versionName":"%s","sha256":"%s","size":%s,"apk":"DemircanTV.apk","commit":"%s"}\n' \
+              "${{ github.run_number }}" "$VERSION" "$(sha256sum DemircanTV.apk | cut -d' ' -f1)" "$(stat -c%s DemircanTV.apk)" "${GITHUB_SHA::7}" > surum.json
+            gh release upload son-surum surum.json --clobber
+          fi
           echo "::notice::APK hazır: $URL"
 
       # v1.4 gibi bir etiket atınca: imzalı APK kendi sürüm sayfasına konur.

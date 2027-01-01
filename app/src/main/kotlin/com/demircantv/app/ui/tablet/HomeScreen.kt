@@ -1,5 +1,9 @@
 package com.demircantv.app.ui.tablet
 
+import androidx.compose.foundation.layout.widthIn
+import com.demircantv.app.data.Updater
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Badge
 import com.demircantv.app.data.SourceKind
 import com.demircantv.app.data.XtreamInfo
 import androidx.annotation.DrawableRes
@@ -67,7 +71,23 @@ import com.demircantv.core.classify.Reason
 import com.demircantv.core.library.Library
 import com.demircantv.core.merge.Channel
 
-private const val FAVORITES = "\u0000fav"
+private const val FAVORITES = MainViewModel.FAVORITES_GROUP
+
+/** The live list's chips: all, favourites, then every group (a merged channel counts in each of its groups). */
+internal fun liveChips(lib: Library, favorites: Set<String>): List<ChipItem> {
+    val groups = lib.channels.flatMap { it.groups }.groupingBy { it }.eachCount()
+    val short = shortNames(groups.keys)
+    return listOf(
+        ChipItem(null, "Tümü", lib.channels.size),
+        ChipItem(FAVORITES, "Favoriler", lib.channels.count { it.id in favorites }),
+    ) + groups.map { (name, count) -> ChipItem(name, short[name] ?: name, count) }
+}
+
+internal fun inLiveGroup(channel: Channel, group: String?, favorites: Set<String>): Boolean = when (group) {
+    null -> true
+    FAVORITES -> channel.id in favorites
+    else -> group in channel.groups
+}
 
 /** Screen 20: rail, channel list and the small player. Films, series and settings are tabs. */
 @Composable
@@ -77,21 +97,22 @@ fun HomeScreen(vm: MainViewModel) {
     // Each tab keeps its search, group and scroll while another tab is open.
     val tabs = rememberSaveableStateHolder()
     Row(Modifier.fillMaxSize().background(Dtv.Ground).safeDrawingPadding()) {
-        HomeRail(vm.tab) { vm.tab = it }
+        val update by vm.updater.state.collectAsStateWithLifecycle()
+        HomeRail(vm.tab, updateReady = update is Updater.State.Ready) { vm.tab = it }
         val rest = Modifier.weight(1f)
         tabs.SaveableStateProvider(vm.tab.name) {
             when (vm.tab) {
                 HomeTab.LIVE -> LiveTab(vm, lib, rest)
                 HomeTab.MOVIES -> MoviesTab(vm, lib, rest)
                 HomeTab.SERIES -> SeriesTab(vm, lib, rest)
-                HomeTab.SETTINGS -> SettingsTab(vm, lib, rest)
+                HomeTab.SETTINGS -> SettingsScreen(vm, lib, rest)
             }
         }
     }
 }
 
 @Composable
-private fun HomeRail(tab: HomeTab, onSelect: (HomeTab) -> Unit) {
+private fun HomeRail(tab: HomeTab, updateReady: Boolean, onSelect: (HomeTab) -> Unit) {
     val colors = NavigationRailItemDefaults.colors(
         selectedIconColor = Dtv.Accent,
         selectedTextColor = Dtv.Text,
@@ -100,10 +121,15 @@ private fun HomeRail(tab: HomeTab, onSelect: (HomeTab) -> Unit) {
         unselectedTextColor = Dtv.Muted,
     )
     @Composable
-    fun item(t: HomeTab, @DrawableRes icon: Int, label: String) = NavigationRailItem(
+    fun item(t: HomeTab, @DrawableRes icon: Int, label: String, dot: Boolean = false) = NavigationRailItem(
         selected = tab == t,
         onClick = { onSelect(t) },
-        icon = { Icon(painterResource(icon), contentDescription = null) },
+        icon = {
+            // A dot on "Ayarlar" while a downloaded update waits to be installed.
+            BadgedBox(badge = { if (dot) Badge(containerColor = Dtv.Accent) }) {
+                Icon(painterResource(icon), contentDescription = if (dot) "Yeni sürüm hazır" else null)
+            }
+        },
         label = { Text(label) },
         colors = colors,
     )
@@ -113,7 +139,7 @@ private fun HomeRail(tab: HomeTab, onSelect: (HomeTab) -> Unit) {
         item(HomeTab.MOVIES, R.drawable.ic_movie, "Filmler")
         item(HomeTab.SERIES, R.drawable.ic_series, "Diziler")
         Spacer(Modifier.weight(1f))
-        item(HomeTab.SETTINGS, R.drawable.ic_settings, "Ayarlar")
+        item(HomeTab.SETTINGS, R.drawable.ic_settings, "Ayarlar", dot = updateReady)
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -123,25 +149,18 @@ private fun HomeRail(tab: HomeTab, onSelect: (HomeTab) -> Unit) {
 @Composable
 private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
     val favorites by vm.favorites.collectAsStateWithLifecycle()
+    val look by vm.lookPrefs.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
-    var group by rememberSaveable { mutableStateOf<String?>(null) }
+    val group = vm.liveGroup
 
     val numbers = remember(lib) { lib.channels.withIndex().associate { it.value.id to it.index + 1 } }
-    val chips = remember(lib, favorites) {
-        // A merged channel counts in every group one of its copies was in.
-        val groups = lib.channels.flatMap { it.groups }.groupingBy { it }.eachCount()
-        val short = shortNames(groups.keys)
-        listOf(
-            ChipItem(null, "Tümü", lib.channels.size),
-            ChipItem(FAVORITES, "Favoriler", lib.channels.count { it.id in favorites }),
-        ) + groups.map { (name, count) -> ChipItem(name, short[name] ?: name, count) }
-    }
+    val chips = remember(lib, favorites) { liveChips(lib, favorites) }
     val shown = rememberShown(lib, query, group, favorites, typing = query.isNotEmpty()) {
         filterItems(
             lib.channels,
             query,
             groupChosen = group != null,
-            inGroup = { ch -> if (group == FAVORITES) ch.id in favorites else group in ch.groups },
+            inGroup = { ch -> inLiveGroup(ch, group, favorites) },
             text = { it.searchText },
         )
     }
@@ -155,13 +174,14 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
             Column(m.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Spacer(Modifier.height(4.dp))
                 SearchField(query, { query = it }, "Kanal ara", Modifier.fillMaxWidth())
-                ChipRow(chips, group, { group = it })
+                ChipRow(chips, group, { vm.liveGroup = it })
                 val row: @Composable (Channel) -> Unit = { ch ->
                     ChannelRow(
                         channel = ch,
-                        number = numbers[ch.id] ?: 0,
+                        number = if (look.channelNumbers) numbers[ch.id] else null,
                         playing = ch.id == vm.currentChannelId,
                         favorite = ch.id in favorites,
+                        dense = look.dense,
                         onPlay = { vm.playChannel(ch) },
                         onFavorite = { vm.toggleFavorite(ch.id) },
                     )
@@ -202,39 +222,45 @@ private fun LiveTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
 }
 
 @Composable
-private fun ChannelRow(
+internal fun ChannelRow(
     channel: Channel,
-    number: Int,
+    /** Null when channel numbers are turned off (Settings › Görünüm). */
+    number: Int?,
     playing: Boolean,
     favorite: Boolean,
+    dense: Boolean,
     onPlay: () -> Unit,
-    onFavorite: () -> Unit,
+    /** Null: no star (the full-screen channel drawer). */
+    onFavorite: (() -> Unit)?,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .height(if (dense) 52.dp else 64.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (playing) Dtv.AccentSoft else Dtv.Panel)
             .drawBehind { if (playing) drawRect(Dtv.Accent, Offset.Zero, Size(4.dp.toPx(), size.height)) }
             .clickable(onClick = onPlay)
-            .padding(start = 12.dp),
+            .padding(start = 12.dp, end = if (onFavorite == null) 12.dp else 0.dp),
     ) {
-        Text("$number", color = Dtv.Muted, fontSize = 15.sp, modifier = Modifier.width(36.dp))
-        ChannelLogo(channel.name, channel.logo)
+        // Four-digit numbers still fit at a large font size.
+        if (number != null) Text("$number", color = Dtv.Muted, fontSize = 15.sp, maxLines = 1, modifier = Modifier.widthIn(min = 36.dp).padding(end = 6.dp))
+        ChannelLogo(channel.name, channel.logo, size = if (dense) 36.dp else 44.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(channel.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(channel.name, color = Color.White, fontSize = if (dense) 16.sp else 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val sub = if (channel.sources.size > 1) "${channel.group} · ${channel.sources.size} kaynak" else channel.group
             Text(sub, color = Dtv.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(onClick = onFavorite, modifier = Modifier.size(56.dp)) {
-            Icon(
-                painterResource(if (favorite) R.drawable.ic_star else R.drawable.ic_star_outline),
-                contentDescription = if (favorite) "Favorilerden çıkar" else "Favorilere ekle",
-                tint = if (favorite) Dtv.Accent else Dtv.Muted,
-            )
+        if (onFavorite != null) {
+            IconButton(onClick = onFavorite, modifier = Modifier.size(56.dp)) {
+                Icon(
+                    painterResource(if (favorite) R.drawable.ic_star else R.drawable.ic_star_outline),
+                    contentDescription = if (favorite) "Favorilerden çıkar" else "Favorilere ekle",
+                    tint = if (favorite) Dtv.Accent else Dtv.Muted,
+                )
+            }
         }
     }
 }
@@ -319,99 +345,4 @@ private fun PlayerPane(vm: MainViewModel, favorites: Set<String>, compact: Boole
 
 // ---------------------------------------------------------------- settings
 
-@Composable
-private fun SettingsTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
-    val playlist by vm.playlist.collectAsStateWithLifecycle()
-    val account by vm.account.collectAsStateWithLifecycle()
-    Column(
-        modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text("Ayarlar", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-        Card {
-            Text(playlist?.name ?: "Liste yok", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-            val st = lib.stats
-            Text("${st.channels} kanal · ${st.movies} film · ${st.series} dizi · ${st.mergedChannels} kanal birleşti", color = Dtv.Muted, fontSize = 15.sp)
-            playlist?.let {
-                when (it.kind) {
-                    SourceKind.FILE -> "Cihazdaki dosya"
-                    SourceKind.XTREAM -> "Xtream · ${hostOf(it.source)}"
-                    SourceKind.URL -> hostOf(it.source)
-                }
-            }?.let { Text(it, color = Color(0xFF6F7C85), fontSize = 14.sp) }
-            account?.let { Text(accountText(it), color = Dtv.TextSoft, fontSize = 14.sp) }
-            // The last refresh's outcome: a failed one keeps the saved list, and says why.
-            val importState by vm.importState.collectAsStateWithLifecycle()
-            when (val s = importState) {
-                is ImportState.Running -> Text("Yenileniyor: ${s.step.title.lowercase()}", color = Dtv.Muted, fontSize = 14.sp)
-                is ImportState.Failed -> Text("Son yenileme olmadı: ${s.message} Son kayıtlı liste kullanılıyor.", color = Dtv.AccentText, fontSize = 14.sp)
-                else -> Unit
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = vm::refreshNow) {
-                    Icon(painterResource(R.drawable.ic_refresh), null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Şimdi yenile")
-                }
-                OutlinedButton(onClick = vm::changePlaylist) { Text("Listeyi değiştir") }
-            }
-        }
-        Text("Gruplar", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-        Text("Türü uygulama tahmin eder. Elle düzeltme sonraki adımda gelecek.", color = Dtv.Muted, fontSize = 15.sp)
-        lib.groups.take(200).forEach { g ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Dtv.Panel).padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("${g.name} · ${g.entryCount}", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Tahmin: ${reasonText(g.reason)}", color = Dtv.Muted, fontSize = 14.sp)
-                }
-                Text(typeText(g.type), color = Dtv.AccentText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        Text("Hakkında", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-        Card {
-            Text("DemircanTV ${BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Text("Otomatik güncelleme (GitHub Releases) 1. aşamanın sonraki adımında gelecek.", color = Dtv.Muted, fontSize = 15.sp)
-        }
-        Spacer(Modifier.height(LocalBottomInset.current))
-    }
-}
 
-@Composable
-private fun Card(content: @Composable () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Dtv.Panel).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) { content() }
-}
-
-private fun hostOf(url: String): String = url.substringAfter("://", url).substringBefore('/').substringAfter('@')
-
-private fun typeText(type: ContentType?): String = when (type) {
-    ContentType.LIVE -> "Canlı"
-    ContentType.MOVIE -> "Film"
-    ContentType.SERIES -> "Dizi"
-    null -> "Gizli"
-}
-
-private fun reasonText(reason: Reason): String = when (reason) {
-    Reason.USER -> "senin seçimin"
-    Reason.TAG -> "listedeki tür etiketi"
-    Reason.URL_PATH -> "adresteki /live/, /movie/ ya da /series/"
-    Reason.EPISODE_NAME -> "adlarda S01E01 kalıbı"
-    Reason.EXTENSION -> "dosya uzantısı"
-    Reason.GROUP_VOTE -> "grubun çoğunluğu"
-    Reason.DEFAULT -> "ipucu yok, canlı sayıldı"
-}
-
-private fun accountText(info: XtreamInfo): String = buildList {
-    add(if (info.trial) "Deneme hesabı" else "Hesap etkin")
-    add(
-        info.expiry?.let {
-            "bitiş " + java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(it * 1000))
-        } ?: "süresiz",
-    )
-    info.maxConnections?.let { add("${info.activeConnections ?: 0}/$it bağlantı") }
-}.joinToString(" · ")

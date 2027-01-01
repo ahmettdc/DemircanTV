@@ -189,6 +189,15 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     private var positionMs = 0L
     private var durationMs = C.TIME_UNSET
     private var manual = false
+
+    /** Settings › Oynatıcı: off, a failed source stops at the error card instead of trying the next one. */
+    var autoFailover = true
+
+    /** Settings › Oynatıcı: lets the display follow the video's frame rate where that is seamless. */
+    fun matchFrameRate(on: Boolean) {
+        player.videoChangeFrameRateStrategy =
+            if (on) C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS else C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+    }
     private val failed = HashSet<Int>()
     private val sideSubtitles = ArrayList<SideSubtitle>()
     /** Label of an added subtitle file, to turn on once the player has its track. */
@@ -343,6 +352,18 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
     }
 
     /** Films and episodes: goes back to 0:00 after a resumed start. */
+    /** Films and episodes: jumps to [ms], kept inside the video. */
+    fun seekTo(ms: Long) {
+        if (_ui.value.isLive) return
+        val length = player.duration.takeIf { it > 0 } ?: durationMs.takeIf { it > 0 }
+        val target = ms.coerceAtLeast(0L).let { if (length != null) it.coerceAtMost(length - 1_000L).coerceAtLeast(0L) else it }
+        positionMs = target
+        player.seekTo(target)
+        _ui.update { it.copy(ended = false) }
+    }
+
+    fun seekBy(deltaMs: Long) = seekTo(player.currentPosition + deltaMs)
+
     fun restartFromBeginning() {
         positionMs = 0L
         player.seekTo(0L)
@@ -819,6 +840,10 @@ class PlayerController(context: Context, private val http: OkHttpClient, private
         _ui.update { it.copy(sources = items()) }
         if (manual) {
             stopForError("Seçtiğin kaynak (${labelOf(index)}) açılmadı.")
+            return
+        }
+        if (!autoFailover && sources.size > 1) {
+            stopForError("Kaynak ${labelOf(index)} açılmadı. Başka kaynak için \"Kaynak seç\".")
             return
         }
         var next = index + 1

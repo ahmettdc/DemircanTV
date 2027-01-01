@@ -1,8 +1,11 @@
 package com.demircantv.app.ui.tablet
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.layout.fillMaxWidth
 import android.app.Activity
 import android.content.Context
-import android.view.View
 import android.content.ContextWrapper
 import androidx.annotation.DrawableRes
 import androidx.annotation.OptIn
@@ -47,19 +50,20 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.demircantv.app.ui.theme.Dtv
 
 /**
- * The video. One ExoPlayer is shared; whichever surface is on screen shows it.
+ * The video. One ExoPlayer is shared; whichever surface is on screen shows it. Controls and the
+ * loading spinner are drawn by the screens themselves (the full-screen player has its own).
  *
- * [controls]: Media3's own controls (full screen). For [live] streams they keep only play/pause:
- * a time bar, seeking and previous/next mean nothing there (the top bar changes channels).
+ * [fill]: the picture fills the surface and is cropped, instead of fitting with black bars.
  */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoSurface(player: Player, modifier: Modifier = Modifier, controls: Boolean = false, live: Boolean = false) {
+fun VideoSurface(player: Player, modifier: Modifier = Modifier, fill: Boolean = false) {
     val view = LocalView.current
     // The screen stays on while something plays or loads, not while paused or showing an error.
     DisposableEffect(player) {
@@ -80,22 +84,14 @@ fun VideoSurface(player: Player, modifier: Modifier = Modifier, controls: Boolea
         factory = { ctx ->
             PlayerView(ctx).apply {
                 setKeepContentOnPlayerReset(true)
+                useController = false
+                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 this.player = player
             }
         },
         update = {
             it.player = player
-            it.useController = controls
-            // Without controls the screen draws its own spinner: one is enough.
-            it.setShowBuffering(if (controls) PlayerView.SHOW_BUFFERING_WHEN_PLAYING else PlayerView.SHOW_BUFFERING_NEVER)
-            it.setShowPreviousButton(false) // one item: Media3's previous/next do nothing
-            it.setShowNextButton(false)
-            it.setShowSubtitleButton(false) // "Ses ve altyazı" in the top bar does this
-            it.setShowFastForwardButton(!live)
-            it.setShowRewindButton(!live)
-            val time = if (live) View.GONE else View.VISIBLE
-            it.findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.visibility = time
-            it.findViewById<View>(androidx.media3.ui.R.id.exo_time)?.visibility = time
+            it.resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
         },
         onRelease = { it.player = null },
         modifier = modifier,
@@ -115,7 +111,7 @@ fun ImmersiveMode() {
     }
 }
 
-private fun Context.findActivity(): Activity? {
+internal fun Context.findActivity(): Activity? {
     var c: Context? = this
     while (c is ContextWrapper) {
         if (c is Activity) return c
@@ -190,5 +186,49 @@ fun LiveBadge() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("CANLI", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+    }
+}
+
+/** A row of choices, one of them on (segments). 48 dp tall, and says which one is chosen. */
+@Composable
+fun Segmented(
+    labels: List<String>,
+    selected: Int,
+    modifier: Modifier = Modifier,
+    enabled: List<Boolean> = labels.map { true },
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Dtv.Ground)
+            .padding(3.dp),
+    ) {
+        labels.forEachIndexed { i, label ->
+            val on = i == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (on) Color(0xFF2A343C) else Color.Transparent)
+                    .semantics { this.selected = on }
+                    .clickable(enabled = enabled[i], role = Role.Tab) { onSelect(i) }
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    color = when {
+                        on -> Color.White
+                        enabled[i] -> Dtv.TextSoft
+                        else -> Color(0xFF6F7C85)
+                    },
+                )
+            }
+        }
     }
 }

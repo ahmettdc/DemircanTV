@@ -1,5 +1,53 @@
 package com.demircantv.app.ui.tablet
 
+import android.content.Context
+import android.media.AudioManager
+import android.provider.Settings
+import android.view.Window
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.demircantv.app.player.PlayerController
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,45 +92,171 @@ import com.demircantv.app.ui.MainViewModel
 import kotlinx.coroutines.delay
 import com.demircantv.app.ui.theme.Dtv
 
-/** Screen 21 (first step) with the error card of screen 27. Gestures and PiP come next. */
+/**
+ * Screen 21: the full-screen player. Its own controls (they hide after a few seconds), and touch:
+ * brightness on the left half, volume on the right, a sideways swipe changes channel (films: seeks),
+ * two fingers fit or fill, a double tap skips 10 s in films. A lock ignores touches; the drawer
+ * lists channels while the stream goes on. Screen 27's error card shows when nothing plays.
+ */
 @Composable
 fun PlayerScreen(vm: MainViewModel) {
     val ui by vm.player.ui.collectAsStateWithLifecycle()
+    val seen by vm.gesturesSeen.collectAsStateWithLifecycle()
     ImmersiveMode()
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        VideoSurface(vm.player.player, Modifier.fillMaxSize(), controls = true, live = ui.isLive)
+    val context = LocalContext.current
+    val window = LocalView.current.context.findActivity()?.window
+    val audio = remember { context.getSystemService(AudioManager::class.java) }
+    val player = vm.player.player
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth().safeDrawingPadding().padding(16.dp),
-        ) {
-            RoundIcon(R.drawable.ic_back, "Geri") { vm.back() }
-            // Title and badge take the middle; the buttons stay at the right edge.
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f, fill = false)) {
-                    Text(ui.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    SourceChip(vm, Dtv.TextSoft, 14)
-                    ui.status?.let { status ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Yükleniyor · $status", color = Dtv.Muted, fontSize = 13.sp)
-                            Text(
-                                "Bağlantı testi",
-                                color = Dtv.Accent,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.startTest() }.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
+    var controls by remember { mutableStateOf(true) }
+    var locked by rememberSaveable { mutableStateOf(false) }
+    var drawer by rememberSaveable { mutableStateOf(false) }
+    var help by remember { mutableStateOf(false) }
+    var lockNote by remember { mutableIntStateOf(0) }
+    /** Bumped by every touch on the controls: they stay a while longer. */
+    var poke by remember { mutableIntStateOf(0) }
+    var feedback by remember { mutableStateOf<Feedback?>(null) }
+
+    LaunchedEffect(seen) { if (seen == false) help = true }
+    LaunchedEffect(controls, poke, ui.playing, drawer, help, locked) {
+        if (controls && ui.playing && !drawer && !help && !locked) {
+            delay(HIDE_CONTROLS_MS)
+            controls = false
+        }
+    }
+    LaunchedEffect(feedback) {
+        if (feedback?.holding == false) {
+            delay(FEEDBACK_MS)
+            feedback = null
+        }
+    }
+    // Brightness set here is for the player only.
+    DisposableEffect(window) {
+        onDispose {
+            window?.let { w -> w.attributes = w.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } }
+        }
+    }
+    BackHandler(enabled = drawer || locked || help) {
+        when {
+            help -> help = false
+            locked -> lockNote++
+            else -> drawer = false
+        }
+    }
+
+    val gestures = remember(vm, window, audio) {
+        object : PlayerGestures {
+            var level = 0f
+            var seekFrom: Long? = null
+            var seekTarget = 0L
+
+            override fun tap() {
+                if (drawer) drawer = false else controls = !controls
+            }
+
+            override fun doubleTap(left: Boolean) {
+                vm.player.seekBy(if (left) -SKIP_MS else SKIP_MS)
+                feedback = Feedback(R.drawable.ic_replay, if (left) "−10 sn" else "+10 sn", mirrored = !left)
+            }
+
+            override fun verticalStart(left: Boolean) {
+                level = if (left) brightnessOf(window, context) else audio?.let {
+                    it.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / it.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                } ?: 0f
+            }
+
+            override fun vertical(delta: Float, left: Boolean) {
+                level = (level + delta * VERTICAL_GAIN).coerceIn(0f, 1f)
+                if (left) {
+                    window?.let { w -> w.attributes = w.attributes.apply { screenBrightness = level.coerceAtLeast(0.01f) } }
+                    feedback = Feedback(R.drawable.ic_brightness, "Parlaklık %${(level * 100).roundToInt()}", level = level, holding = true)
+                } else {
+                    audio?.let {
+                        val max = it.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                        it.setStreamVolume(AudioManager.STREAM_MUSIC, (level * max).roundToInt(), 0)
                     }
+                    feedback = Feedback(R.drawable.ic_volume, "Ses %${(level * 100).roundToInt()}", level = level, holding = true)
                 }
-                if (ui.isLive) LiveBadge()
             }
-            RoundIcon(R.drawable.ic_subtitles, "Ses ve altyazı") { vm.openTracks() }
-            if (ui.isLive) {
-                RoundIcon(R.drawable.ic_skip_previous, "Önceki kanal") { vm.zap(-1) }
-                RoundIcon(R.drawable.ic_skip_next, "Sonraki kanal") { vm.zap(1) }
+
+            override fun verticalEnd() {
+                feedback = feedback?.copy(holding = false)
             }
+
+            override fun horizontal(fraction: Float) {
+                val ui = vm.player.ui.value
+                if (ui.isLive) {
+                    feedback = when {
+                        fraction <= -ZAP_FRACTION -> Feedback(R.drawable.ic_skip_next, "Sonraki kanal", holding = true)
+                        fraction >= ZAP_FRACTION -> Feedback(R.drawable.ic_skip_previous, "Önceki kanal", holding = true)
+                        else -> null
+                    }
+                } else {
+                    val from = seekFrom ?: player.currentPosition.also { seekFrom = it }
+                    seekTarget = (from + (fraction * SEEK_SPAN_MS).toLong()).coerceAtLeast(0L)
+                    val delta = seekTarget - from
+                    feedback = Feedback(null, "${if (delta < 0) "−" else "+"}${clock(abs(delta))} · ${clock(seekTarget)}", holding = true)
+                }
+            }
+
+            override fun horizontalEnd(fraction: Float) {
+                if (vm.player.ui.value.isLive) {
+                    if (abs(fraction) >= ZAP_FRACTION) vm.zap(if (fraction < 0) 1 else -1)
+                    feedback = null
+                } else {
+                    if (seekFrom != null) vm.player.seekTo(seekTarget)
+                    seekFrom = null
+                    feedback = feedback?.copy(holding = false)
+                }
+            }
+
+            override fun pinchEnd(zoom: Float) {
+                when {
+                    zoom > PINCH_IN -> vm.fillVideo = true
+                    zoom < PINCH_OUT -> vm.fillVideo = false
+                    else -> return
+                }
+                feedback = Feedback(R.drawable.ic_aspect, if (vm.fillVideo) "Doldur" else "Sığdır")
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        VideoSurface(player, Modifier.fillMaxSize(), fill = vm.fillVideo)
+
+        if (locked) {
+            LockLayer(lockNote, onTouch = { lockNote++ }, onUnlock = {
+                locked = false
+                controls = true
+            })
+        } else {
+            Box(Modifier.fillMaxSize().playerGestures(doubleTaps = !ui.isLive, gestures))
+        }
+
+        // The spinner, when the controls (which have their own) are hidden.
+        if (ui.buffering && ui.error == null && (!controls || locked)) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(color = Dtv.Accent)
+                ui.status?.let { Text(it, color = Dtv.TextSoft, fontSize = 14.sp) }
+            }
+        }
+
+        feedback?.let { FeedbackPill(it, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 88.dp)) }
+
+        AnimatedVisibility(controls && !locked, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+            Controls(
+                vm = vm,
+                ui = ui,
+                onPoke = { poke++ },
+                onLock = {
+                    locked = true
+                    drawer = false
+                    controls = false
+                    lockNote++
+                },
+                onDrawer = { drawer = true },
+                onHelp = { help = true },
+            )
         }
 
         if (ui.ended && ui.error == null) {
@@ -94,6 +268,429 @@ fun PlayerScreen(vm: MainViewModel) {
         }
 
         ui.error?.let { message -> ErrorCard(vm, message, ui, Modifier.align(Alignment.Center)) }
+
+        AnimatedVisibility(
+            drawer && ui.isLive && !locked,
+            enter = slideInHorizontally { it },
+            exit = slideOutHorizontally { it },
+            modifier = Modifier.align(Alignment.CenterEnd),
+        ) { ChannelDrawer(vm, onClose = { drawer = false }) }
+
+        if (help) {
+            GestureHelp(live = ui.isLive) {
+                help = false
+                vm.setGesturesSeen(true)
+            }
+        }
+    }
+}
+
+private const val HIDE_CONTROLS_MS = 4_000L
+private const val FEEDBACK_MS = 900L
+private const val SKIP_MS = 10_000L
+/** A swipe across the whole height changes brightness or volume by this much (1 = 100 %). */
+private const val VERTICAL_GAIN = 1.2f
+/** Part of the width a sideways swipe must cover to change channel. */
+private const val ZAP_FRACTION = 0.2f
+/** A swipe across the whole width seeks this far in a film. */
+private const val SEEK_SPAN_MS = 180_000L
+private const val PINCH_IN = 1.08f
+private const val PINCH_OUT = 0.93f
+
+/** What a gesture changed, shown for a moment near the top: "Ses %60", "+10 sn", "Doldur". */
+private data class Feedback(
+    @param:DrawableRes val icon: Int?,
+    val text: String,
+    val level: Float? = null,
+    /** True while the finger is still down: it stays. */
+    val holding: Boolean = false,
+    val mirrored: Boolean = false,
+)
+
+@Composable
+private fun FeedbackPill(f: Feedback, modifier: Modifier) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xCC161D22)).padding(horizontal = 18.dp, vertical = 10.dp),
+    ) {
+        f.icon?.let {
+            Icon(
+                painterResource(it),
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(24.dp).graphicsLayer { if (f.mirrored) scaleX = -1f },
+            )
+        }
+        Text(f.text, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        f.level?.let { level ->
+            Box(Modifier.width(120.dp).height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x33FFFFFF))) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(level).background(Dtv.Accent))
+            }
+        }
+    }
+}
+
+/** Window brightness, or the system's while the window has none of its own. */
+private fun brightnessOf(window: Window?, context: Context): Float {
+    val own = window?.attributes?.screenBrightness ?: -1f
+    if (own >= 0f) return own
+    return runCatching { Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f }.getOrDefault(0.5f)
+}
+
+// ---------------------------------------------------------------- controls
+
+@Composable
+private fun Controls(
+    vm: MainViewModel,
+    ui: PlayerController.Ui,
+    onPoke: () -> Unit,
+    onLock: () -> Unit,
+    onDrawer: () -> Unit,
+    onHelp: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxWidth().height(160.dp).align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent))))
+        if (!ui.isLive) {
+            Box(Modifier.fillMaxWidth().height(160.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xB3000000)))))
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().safeDrawingPadding().padding(16.dp),
+        ) {
+            RoundIcon(R.drawable.ic_back, "Geri") { vm.back() }
+            // Title and badge take the middle; the buttons stay at the right edge.
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(ui.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    SourceChip(vm, Dtv.TextSoft, 14)
+                    ui.status?.let { status ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Yükleniyor · $status", color = Dtv.Muted, fontSize = 13.sp, maxLines = 1)
+                            Text(
+                                "Bağlantı testi",
+                                color = Dtv.Accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(8.dp)).clickable { vm.startTest() }.padding(horizontal = 6.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+                if (ui.isLive) LiveBadge()
+            }
+            RoundIcon(R.drawable.ic_subtitles, "Ses ve altyazı") { vm.openTracks() }
+            RoundIcon(R.drawable.ic_aspect, if (vm.fillVideo) "Sığdır" else "Doldur") {
+                vm.fillVideo = !vm.fillVideo
+                onPoke()
+            }
+            RoundIcon(R.drawable.ic_lock, "Ekranı kilitle", onLock)
+            RoundIcon(R.drawable.ic_help, "Dokunma hareketleri", onHelp)
+            if (ui.isLive) {
+                RoundIcon(R.drawable.ic_list, "Kanallar", onDrawer)
+                RoundIcon(R.drawable.ic_skip_previous, "Önceki kanal") { vm.zap(-1) }
+                RoundIcon(R.drawable.ic_skip_next, "Sonraki kanal") { vm.zap(1) }
+            }
+        }
+
+        if (ui.error == null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(36.dp),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                if (!ui.isLive) SkipButton(forward = false) { vm.player.seekBy(-SKIP_MS); onPoke() }
+                Box(
+                    modifier = Modifier.size(76.dp).clip(CircleShape).background(Color(0x80000000)).clickable {
+                        vm.player.togglePause()
+                        onPoke()
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (ui.buffering) {
+                        CircularProgressIndicator(color = Dtv.Accent, modifier = Modifier.size(44.dp))
+                    } else {
+                        val playing = ui.playing
+                        Icon(
+                            painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
+                            contentDescription = if (playing) "Duraklat" else "Oynat",
+                            tint = Color.White,
+                            modifier = Modifier.size(40.dp),
+                        )
+                    }
+                }
+                if (!ui.isLive) SkipButton(forward = true) { vm.player.seekBy(SKIP_MS); onPoke() }
+            }
+            if (!ui.isLive) TimeBar(vm, onPoke, Modifier.align(Alignment.BottomCenter))
+        }
+    }
+}
+
+@Composable
+private fun SkipButton(forward: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier.size(60.dp).clip(CircleShape).background(Color(0x66000000)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_replay),
+            contentDescription = if (forward) "10 sn ileri" else "10 sn geri",
+            tint = Color.White,
+            modifier = Modifier.size(40.dp).graphicsLayer { if (forward) scaleX = -1f },
+        )
+        Text("10", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+/** Films and episodes: where it is, and a bar to move it. */
+@Composable
+private fun TimeBar(vm: MainViewModel, onPoke: () -> Unit, modifier: Modifier) {
+    val player = vm.player.player
+    var position by remember { mutableLongStateOf(player.currentPosition) }
+    var duration by remember { mutableLongStateOf(player.duration.coerceAtLeast(0L)) }
+    var scrub by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(player) {
+        while (true) {
+            position = player.currentPosition
+            duration = player.duration.coerceAtLeast(0L)
+            delay(500)
+        }
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = modifier.fillMaxWidth().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 12.dp),
+    ) {
+        val shown = scrub?.toLong() ?: position
+        Text(clock(shown), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Slider(
+            value = shown.toFloat().coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
+            valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
+            enabled = duration > 0,
+            onValueChange = {
+                scrub = it
+                onPoke()
+            },
+            onValueChangeFinished = {
+                scrub?.let { vm.player.seekTo(it.toLong()) }
+                scrub = null
+            },
+            colors = SliderDefaults.colors(thumbColor = Dtv.Accent, activeTrackColor = Dtv.Accent, inactiveTrackColor = Color(0x55FFFFFF)),
+            modifier = Modifier.weight(1f).semantics { contentDescription = "Film zamanı" },
+        )
+        Text(if (duration > 0) clock(duration) else "--:--", color = Dtv.TextSoft, fontSize = 15.sp)
+    }
+}
+
+// ---------------------------------------------------------------- lock, drawer, help
+
+/** Touches do nothing while locked; a touch shows how to unlock. */
+@Composable
+private fun LockLayer(note: Int, onTouch: () -> Unit, onUnlock: () -> Unit) {
+    var visible by remember { mutableStateOf(true) }
+    LaunchedEffect(note) {
+        visible = true
+        delay(3_000)
+        visible = false
+    }
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onTouch() } }) {
+        if (visible) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = 24.dp)
+                    .heightIn(min = 52.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color(0xE6161D22))
+                    .clickable(onClick = onUnlock)
+                    .padding(horizontal = 20.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_lock), contentDescription = null, tint = Dtv.Accent)
+                Text("Ekran kilitli · açmak için dokun", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/** Live channels beside the picture: tap one to switch; the stream goes on meanwhile. */
+@Composable
+private fun ChannelDrawer(vm: MainViewModel, onClose: () -> Unit) {
+    val library by vm.library.collectAsStateWithLifecycle()
+    val favorites by vm.favorites.collectAsStateWithLifecycle()
+    val lib = library ?: return
+    var group by rememberSaveable { mutableStateOf(vm.liveGroup) }
+    val chips = remember(lib, favorites) { liveChips(lib, favorites) }
+    val channels = remember(lib, group, favorites) { lib.channels.filter { inLiveGroup(it, group, favorites) } }
+    val numbers = remember(lib) { lib.channels.withIndex().associate { it.value.id to it.index + 1 } }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = channels.indexOfFirst { it.id == vm.currentChannelId }.coerceAtLeast(0))
+    BoxWithConstraints {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(minOf(400.dp, maxWidth * 0.86f))
+                .background(Color(0xFF111820))
+                .pointerInput(Unit) { detectTapGestures { } } // touches here stay here
+                .safeDrawingPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Kanallar", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("${chips.firstOrNull { it.key == group }?.label ?: "Tümü"} · ${channels.size}", color = Dtv.Muted, fontSize = 14.sp)
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
+                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Kanalları kapat", tint = Color.White)
+                }
+            }
+            ChipRow(chips, group, { group = it })
+            LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(channels, key = { it.id }) { ch ->
+                    ChannelRow(
+                        channel = ch,
+                        number = numbers[ch.id],
+                        playing = ch.id == vm.currentChannelId,
+                        favorite = false,
+                        dense = true,
+                        onPlay = { vm.playFromDrawer(ch, group, channels) },
+                        onFavorite = null,
+                    )
+                }
+                if (channels.isEmpty()) item { EmptyNote(if (group == MainViewModel.FAVORITES_GROUP) "Henüz favori yok." else "Bu grupta kanal yok.") }
+            }
+            Text("Dokun: aç · yayın arkada sürer", color = Dtv.Muted, fontSize = 13.sp)
+        }
+    }
+}
+
+/** What the fingers do, shown the first time and from the "?" button. */
+@Composable
+private fun GestureHelp(live: Boolean, onDone: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().background(Color(0xB3000000)).pointerInput(Unit) { detectTapGestures { } },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .padding(24.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Dtv.Panel)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(if (live) "Dokunma hareketleri · canlı yayın" else "Dokunma hareketleri", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+            val rows = listOf(
+                Triple(R.drawable.ic_brightness, "Parlaklık", "Sol yarıda yukarı / aşağı kaydır"),
+                Triple(R.drawable.ic_volume, "Ses", "Sağ yarıda yukarı / aşağı kaydır"),
+                if (live) Triple(R.drawable.ic_skip_next, "Kanal değiştir", "Sağa / sola kaydır")
+                else Triple(R.drawable.ic_replay, "Sar", "Sağa / sola kaydır · çift dokunuş 10 sn"),
+                Triple(R.drawable.ic_aspect, "Sığdır ↔ Doldur", "İki parmakla aç / kapat"),
+                Triple(R.drawable.ic_lock, "Kilit", "Kilit düğmesi: dokunuşlar işlemez"),
+                Triple(R.drawable.ic_help, "Kontroller", "Tek dokunuş: göster / gizle"),
+            )
+            rows.forEach { (icon, what, how) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Icon(painterResource(icon), contentDescription = null, tint = Dtv.Accent, modifier = Modifier.size(26.dp))
+                    Column {
+                        Text(what, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text(how, color = Dtv.Muted, fontSize = 15.sp)
+                    }
+                }
+            }
+            if (live) Text("Film ve dizide: çift dokunuş 10 sn ileri / geri · yatay kaydır sar", color = Dtv.Muted, fontSize = 14.sp)
+            Button(
+                onClick = onDone,
+                colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
+                modifier = Modifier.align(Alignment.End),
+            ) { Text("Anladım", fontWeight = FontWeight.ExtraBold) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- touch
+
+private interface PlayerGestures {
+    fun tap()
+    fun doubleTap(left: Boolean)
+    fun verticalStart(left: Boolean)
+    /** [delta]: part of the height moved since the last call, up positive. */
+    fun vertical(delta: Float, left: Boolean)
+    fun verticalEnd()
+    /** [fraction]: part of the width moved since the finger went down, right positive. */
+    fun horizontal(fraction: Float)
+    fun horizontalEnd(fraction: Float)
+    fun pinchEnd(zoom: Float)
+}
+
+private enum class Drag { NONE, VERTICAL, HORIZONTAL, PINCH }
+
+/**
+ * One handler for every touch on the picture, so a swipe is never also a tap. [doubleTaps]: films
+ * wait a moment after a tap for a second one; live reacts to a tap at once.
+ */
+private fun Modifier.playerGestures(doubleTaps: Boolean, handler: PlayerGestures): Modifier = pointerInput(doubleTaps, handler) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val left = down.position.x < size.width / 2f
+        var drag = Drag.NONE
+        var total = Offset.Zero
+        var zoom = 1f
+        val slop = viewConfiguration.touchSlop
+        while (true) {
+            val event = awaitPointerEvent()
+            val pressed = event.changes.count { it.pressed }
+            if (pressed == 0) break
+            if (pressed >= 2 && (drag == Drag.NONE || drag == Drag.PINCH)) {
+                drag = Drag.PINCH
+                zoom *= event.calculateZoom()
+                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                continue
+            }
+            if (drag == Drag.PINCH) continue
+            val change = event.changes.firstOrNull { it.id == down.id && it.pressed } ?: continue
+            val delta = change.positionChange()
+            total += delta
+            if (drag == Drag.NONE && total.getDistance() > slop) {
+                drag = if (abs(total.y) > abs(total.x)) Drag.VERTICAL else Drag.HORIZONTAL
+                if (drag == Drag.VERTICAL) handler.verticalStart(left)
+            }
+            when (drag) {
+                Drag.VERTICAL -> {
+                    handler.vertical(-delta.y / size.height, left)
+                    change.consume()
+                }
+                Drag.HORIZONTAL -> {
+                    handler.horizontal(total.x / size.width)
+                    change.consume()
+                }
+                else -> Unit
+            }
+        }
+        when (drag) {
+            Drag.NONE -> {
+                if (!doubleTaps) {
+                    handler.tap()
+                } else {
+                    val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown(requireUnconsumed = false) }
+                    if (second == null) {
+                        handler.tap()
+                    } else {
+                        handler.doubleTap(second.position.x < size.width / 2f)
+                        waitForUpOrCancellation()
+                    }
+                }
+            }
+            Drag.VERTICAL -> handler.verticalEnd()
+            Drag.HORIZONTAL -> handler.horizontalEnd(total.x / size.width)
+            Drag.PINCH -> handler.pinchEnd(zoom)
+        }
     }
 }
 

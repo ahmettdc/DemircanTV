@@ -198,16 +198,16 @@ private fun Poster(title: String, subtitle: String, image: String?, progress: Wa
     }
 }
 
-/** A ✓ for watched, or a bar for how far it got. */
+/** A ✓ for watched (at [modifier]), or a bar for how far it got (at [barAt]). */
 @Composable
-private fun WatchMarks(progress: WatchProgress?, checkAt: Modifier, barAt: Modifier) {
+private fun WatchMarks(progress: WatchProgress?, modifier: Modifier, barAt: Modifier) {
     when {
         progress == null -> Unit
         progress.finished -> Icon(
             painterResource(R.drawable.ic_check_circle),
             contentDescription = "İzlendi",
             tint = Dtv.Watched,
-            modifier = checkAt.padding(6.dp).size(26.dp).clip(CircleShape).background(Color(0xCC0B0F12)),
+            modifier = modifier.padding(6.dp).size(26.dp).clip(CircleShape).background(Color(0xCC0B0F12)),
         )
         progress.resumeAtMs > 0 -> Box(barAt.fillMaxWidth().height(4.dp).background(Color(0x66000000))) {
             Box(Modifier.fillMaxWidth(progress.fraction).fillMaxHeight().background(Dtv.Accent))

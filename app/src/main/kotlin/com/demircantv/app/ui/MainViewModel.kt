@@ -14,6 +14,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
+import com.demircantv.app.data.LibraryChoices
+import com.demircantv.app.data.LookPrefs
+import com.demircantv.app.data.PlayerPrefs
+import com.demircantv.app.data.Updater
+import com.demircantv.core.classify.GroupOverride
 import androidx.lifecycle.viewModelScope
 import com.demircantv.app.DemircanApp
 import com.demircantv.app.data.ImportState
@@ -40,6 +45,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 sealed interface Screen {
@@ -52,6 +58,16 @@ sealed interface Screen {
 }
 
 enum class HomeTab { LIVE, MOVIES, SERIES, SETTINGS }
+
+/** The parts of Settings (screen 17), in the order of its side list. */
+enum class SettingsSection(val title: String, val subtitle: String) {
+    LISTS("Listeler", "Liste adresi, yenileme"),
+    GROUPS("Gruplar", "Canlı, film, dizi türü ve gizleme"),
+    PLAYER("Oynatıcı", "Devam, kaynak geçişi, kare hızı"),
+    LOOK("Görünüm", "Kanal numaraları, liste yoğunluğu"),
+    SYNC("Eşitleme", "TV ile · 2. aşama"),
+    ABOUT("Hakkında", "Sürüm ve otomatik güncelleme"),
+}
 
 /**
  * [saved] keeps the tab, the open series and the film or episode playing for when Android closes
@@ -105,6 +121,13 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** Channel id → key of the source the user wants tried first (see [SourceKey]). */
     val preferredSources: StateFlow<Map<String, String>> =
         settings.preferredSources.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    val choices: StateFlow<LibraryChoices> = settings.choices.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryChoices())
+    val playerPrefs: StateFlow<PlayerPrefs> = settings.playerPrefs.stateIn(viewModelScope, SharingStarted.Eagerly, PlayerPrefs())
+    val lookPrefs: StateFlow<LookPrefs> = settings.lookPrefs.stateIn(viewModelScope, SharingStarted.Eagerly, LookPrefs())
+    val autoUpdate: StateFlow<Boolean> = settings.autoUpdate.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    /** Null until read: the gesture help must not flash up before the stored answer is known. */
+    val gesturesSeen: StateFlow<Boolean?> = settings.gesturesSeen.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val updater = container.updater
 
     var screen by mutableStateOf<Screen>(Screen.Loading)
         private set
@@ -131,6 +154,27 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     init {
         viewModelScope.launch {
+            // The library is built with the group types chosen in Settings, and rebuilt when they change.
+            repo.choices = settings.choices.first()
+            settings.choices.collect { repo.applyChoices(it) }
+        }
+        viewModelScope.launch {
+            playerPrefs.collect { prefs ->
+                player.autoFailover = prefs.autoFailover
+                player.matchFrameRate(prefs.matchFrameRate)
+            }
+        }
+        viewModelScope.launch {
+            // At start and then about once a day while the app stays open.
+            while (true) {
+                if (settings.autoUpdate.first() && System.currentTimeMillis() - settings.updateCheckedAt.first() > UPDATE_EVERY_MS) {
+                    checkForUpdate()
+                }
+                delay(UPDATE_LOOK_MS)
+            }
+        }
+        viewModelScope.launch {
+            repo.choices = settings.choices.first()
             val config = settings.playlist.first()
             when {
                 config == null -> screen = Screen.Onboarding
@@ -384,7 +428,8 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         currentEpisode = null
         forgetVod()
         playingVodId = id
-        player.play(title, listOf(source), live = false, startMs = watchProgress.value[id]?.resumeAtMs ?: 0L)
+        val startMs = if (playerPrefs.value.resume) watchProgress.value[id]?.resumeAtMs ?: 0L else 0L
+        player.play(title, listOf(source), live = false, startMs = startMs)
         openPlayer()
     }
 
@@ -426,6 +471,22 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     /** The channel ids the live list shows, in order (see [zap]). */
     private var zapOrder: List<String> = emptyList()
+
+    /** The live list's chosen group (null: all, [FAVORITES_GROUP]: favourites), shared with the channel drawer. */
+    private var liveGroupState by mutableStateOf(saved.get<String>(KEY_LIVE_GROUP))
+    var liveGroup: String?
+        get() = liveGroupState
+        set(value) {
+            liveGroupState = value
+            saved[KEY_LIVE_GROUP] = value
+        }
+
+    /** A channel picked in the full-screen drawer: it plays there, and next / previous follow the drawer's list. */
+    fun playFromDrawer(channel: Channel, group: String?, shown: List<Channel>) {
+        liveGroup = group
+        zapOrder = shown.map { it.id }
+        playChannel(channel, fullscreen = true)
+    }
 
     fun setZapOrder(ids: List<String>) {
         zapOrder = ids
@@ -493,10 +554,74 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** The app left the screen: live streams stop (no hidden sound, no held connection), films pause. */
     fun onBackground() {
         saveProgress()
+        val idle = !player.ui.value.active
         player.onAppStop()
+        updater.foreground = false
+        // "Sonra" on a downloaded update: leaving the app with nothing playing is the moment.
+        if (idle) updater.installIfWaiting()
     }
 
-    fun onForeground() = player.onAppStart()
+    fun onForeground() {
+        updater.foreground = true
+        player.onAppStart()
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    var settingsSection by mutableStateOf<SettingsSection?>(null)
+
+    /** Full-screen video: fit (bars) or fill (cropped), switched by pinching. */
+    var fillVideo by mutableStateOf(false)
+
+    fun setGroupType(group: String, type: GroupOverride?) {
+        viewModelScope.launch { settings.setGroupType(group, type) }
+    }
+
+    fun savePlayerPrefs(prefs: PlayerPrefs) {
+        viewModelScope.launch { settings.savePlayerPrefs(prefs) }
+    }
+
+    fun saveLookPrefs(prefs: LookPrefs) {
+        viewModelScope.launch { settings.saveLookPrefs(prefs) }
+    }
+
+    fun setRefreshOnStart(on: Boolean) {
+        viewModelScope.launch { settings.setRefreshOnStart(on) }
+    }
+
+    fun setGesturesSeen(seen: Boolean) {
+        viewModelScope.launch { settings.setGesturesSeen(seen) }
+    }
+
+    fun setAutoUpdate(on: Boolean) {
+        viewModelScope.launch {
+            settings.setAutoUpdate(on)
+            if (on) checkForUpdate()
+        }
+    }
+
+    fun checkForUpdate() {
+        val job = updater.checkAndDownload() ?: return
+        viewModelScope.launch {
+            job.join()
+            // A failed look (no internet) is tried again within the hour, not after a day.
+            val s = updater.state.value
+            if (s is Updater.State.UpToDate || s is Updater.State.Ready) settings.setUpdateCheckedAt(System.currentTimeMillis())
+        }
+    }
+
+    /** "Şimdi kur": the stream stops first, then the app is replaced. */
+    fun installUpdate() {
+        saveProgress()
+        stopPlayback()
+        updater.install()
+    }
+
+    fun openUpdate() {
+        tab = HomeTab.SETTINGS
+        settingsSection = SettingsSection.ABOUT
+        screen = Screen.Home
+    }
 
     override fun onCleared() {
         player.release()
@@ -525,11 +650,16 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             return ui.active && ui.error == null && player.player.playWhenReady
         }
 
-    private companion object {
-        const val SUBTITLE_DIR = "subtitles"
-        const val KEY_TAB = "tab"
-        const val KEY_SERIES = "series"
-        const val KEY_MOVIE = "movie"
-        const val KEY_EPISODE = "episode"
+    companion object {
+        /** The "Favoriler" chip's key among the group names. */
+        const val FAVORITES_GROUP = "\u0000fav"
+        private const val UPDATE_EVERY_MS = 20 * 60 * 60 * 1000L
+        private const val UPDATE_LOOK_MS = 60 * 60 * 1000L
+        private const val SUBTITLE_DIR = "subtitles"
+        private const val KEY_TAB = "tab"
+        private const val KEY_LIVE_GROUP = "live_group"
+        private const val KEY_SERIES = "series"
+        private const val KEY_MOVIE = "movie"
+        private const val KEY_EPISODE = "episode"
     }
 }

@@ -8,6 +8,7 @@ import com.demircantv.core.merge.Quality
 import com.demircantv.core.merge.SourceMerger
 import com.demircantv.core.util.Redact
 import com.demircantv.core.util.Search
+import com.demircantv.core.util.SourceKey
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -63,7 +64,7 @@ class MergeAndLibraryTest {
                 M3uEntry("Spor Arena HD", "http://h/a.ts"),
                 M3uEntry("Spor Arena SD", "http://h/b.ts"),
             ),
-            splitUrls = setOf("http://h/b.ts"),
+            splitKeys = setOf(SourceKey.of("http://h/b.ts")),
         )
         assertEquals(2, channels.size)
         assertEquals(2, channels.map { it.id }.toSet().size)

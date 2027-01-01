@@ -76,6 +76,12 @@ class PlaylistRepository(
     /** Which list the saved copy belongs to (a hash, no address), so another list's copy is never used. */
     private val sourceFile: File get() = File(context.filesDir, "playlist.source")
 
+    /** Group types and split sources the user chose: every build uses them (see [applyChoices]). */
+    @Volatile var choices: LibraryChoices = LibraryChoices()
+
+    /** The list the library on screen was built from, so a changed choice can rebuild it without a download. */
+    @Volatile private var shown: PlaylistConfig? = null
+
     /** Each refresh call gets the next number; only the newest may change the state or the library. */
     private val generation = AtomicInteger()
     @Volatile private var runningGeneration = 0
@@ -108,10 +114,30 @@ class PlaylistRepository(
             val xtream = config.xtream
             if (xtream != null) {
                 if (!File(xtreamDir, LIVE_STREAMS).isFile) return@withLock false
-                return@withLock runCatching { _library.value = buildXtreamLibrary(xtream, xtreamDir, report = false) }.isSuccess
+                return@withLock runCatching { _library.value = buildXtreamLibrary(xtream, xtreamDir, report = false) }
+                    .onSuccess { shown = config }.isSuccess
             }
             if (!cacheFile.isFile || cacheFile.length() == 0L) return@withLock false
-            runCatching { _library.value = buildLibrary(cacheFile, report = false) }.isSuccess
+            runCatching { _library.value = buildLibrary(cacheFile, report = false) }.onSuccess { shown = config }.isSuccess
+        }
+    }
+
+    /**
+     * Uses new [choices] and rebuilds the library from the saved copy (no download). Episodes of
+     * Xtream series opened in this session stay. Waits for a running refresh, which then used the
+     * old choices.
+     */
+    suspend fun applyChoices(new: LibraryChoices) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (new == choices) return@withLock
+            choices = new
+            val config = shown ?: return@withLock
+            runCatching {
+                val xtream = config.xtream
+                val built = if (xtream != null) buildXtreamLibrary(xtream, xtreamDir, report = false) else buildLibrary(cacheFile, report = false)
+                val opened = _library.value?.series?.filter { it.episodes.isNotEmpty() && it.xtreamId != null }?.associateBy { it.id }.orEmpty()
+                _library.value = if (opened.isEmpty()) built else built.copy(series = built.series.map { s -> opened[s.id]?.let { s.copy(episodes = it.episodes) } ?: s })
+            }
         }
     }
 
@@ -147,6 +173,7 @@ class PlaylistRepository(
             else -> refreshM3u(config, gen)
         }
         _library.value = library
+        shown = config
         _importState.value = ImportState.Done(library.stats)
         true
     } catch (_: Superseded) {
@@ -245,7 +272,8 @@ class PlaylistRepository(
             XtreamParser.movies(File(dir, VOD_STREAMS), XtreamParser.categories(File(dir, VOD_CATEGORIES)), account)
         val series = XtreamParser.series(File(dir, SERIES), XtreamParser.categories(File(dir, SERIES_CATEGORIES)))
         val playlist = Playlist(entries, epgUrl = account.epgUrl, lineCount = entries.size)
-        return LibraryBuilder.build(playlist, extraSeries = series) { step ->
+        val choices = choices
+        return LibraryBuilder.build(playlist, choices.groupTypes, choices.splitKeys, extraSeries = series) { step ->
             if (report) {
                 progress = ImportState.Running(
                     when (step) {
@@ -318,7 +346,8 @@ class PlaylistRepository(
                 if (report) progress = ImportState.Running(ImportStep.READ, String.format(Locale.getDefault(), "%,d satır", lines))
             }
         }
-        return LibraryBuilder.build(playlist) { step ->
+        val choices = choices
+        return LibraryBuilder.build(playlist, choices.groupTypes, choices.splitKeys) { step ->
             if (report) {
                 progress = ImportState.Running(
                     when (step) {

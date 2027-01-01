@@ -134,6 +134,7 @@ fun OnboardingScreen(vm: MainViewModel) {
                 Segmented(
                     labels = listOf("Bağlantı", "Dosyadan", "Xtream"),
                     selected = mode,
+                    modifier = Modifier.fillMaxWidth(),
                     enabled = listOf(true, true, true),
                     onSelect = { mode = it },
                 )
@@ -306,41 +307,6 @@ private fun Brand() {
             fontSize = 15.sp,
             color = Dtv.Muted,
         )
-    }
-}
-
-@Composable
-private fun Segmented(labels: List<String>, selected: Int, enabled: List<Boolean>, onSelect: (Int) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Dtv.Ground)
-            .padding(4.dp),
-    ) {
-        labels.forEachIndexed { i, label ->
-            val on = i == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (on) Color(0xFF2A343C) else Color.Transparent)
-                    .clickable(enabled = enabled[i]) { onSelect(i) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = when {
-                        on -> Color.White
-                        enabled[i] -> Dtv.TextSoft
-                        else -> Color(0xFF6F7C85)
-                    },
-                )
-            }
-        }
     }
 }
 

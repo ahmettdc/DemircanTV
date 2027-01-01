@@ -3,9 +3,11 @@ package com.demircantv.app.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.demircantv.core.classify.GroupOverride
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -39,6 +41,26 @@ data class PlaylistConfig(
     val xtream: XtreamAccount? get() = if (kind == SourceKind.XTREAM) XtreamAccount.fromApiUrl(source) else null
 }
 
+/** What the user changed about how the list is read: group types and hidden groups, split sources. */
+data class LibraryChoices(
+    val groupTypes: Map<String, GroupOverride> = emptyMap(),
+    /** [com.demircantv.core.util.SourceKey]s of sources that are channels of their own. */
+    val splitKeys: Set<String> = emptySet(),
+)
+
+/** Settings › Oynatıcı. */
+data class PlayerPrefs(
+    /** Films and episodes start where they were left (with "Baştan başla"). */
+    val resume: Boolean = true,
+    /** A source that fails or freezes makes way for the channel's next one. */
+    val autoFailover: Boolean = true,
+    /** The screen follows the video's frame rate when it can do so without a blank. */
+    val matchFrameRate: Boolean = true,
+)
+
+/** Settings › Görünüm. */
+data class LookPrefs(val channelNumbers: Boolean = true, val dense: Boolean = false)
+
 private val Context.dataStore by preferencesDataStore(name = "settings")
 
 /**
@@ -61,6 +83,87 @@ class SettingsStore(private val context: Context) {
         val preferredSources = stringSetPreferencesKey("preferred_sources")
         /** "id<TAB>position<TAB>length<TAB>saved at", in milliseconds. */
         val watchProgress = stringSetPreferencesKey("watch_progress")
+        /** "TYPE<TAB>group name", TYPE a [GroupOverride]. */
+        val groupTypes = stringSetPreferencesKey("group_types")
+        val splitSources = stringSetPreferencesKey("split_sources")
+        val resume = booleanPreferencesKey("resume_vod")
+        val autoFailover = booleanPreferencesKey("auto_failover")
+        val matchFrameRate = booleanPreferencesKey("match_frame_rate")
+        val channelNumbers = booleanPreferencesKey("channel_numbers")
+        val dense = booleanPreferencesKey("dense_list")
+        val autoUpdate = booleanPreferencesKey("auto_update")
+        val updateCheckedAt = longPreferencesKey("update_checked_at")
+        val gesturesSeen = booleanPreferencesKey("gestures_seen")
+    }
+
+    val choices: Flow<LibraryChoices> = context.dataStore.data.map { p ->
+        LibraryChoices(
+            groupTypes = p[Keys.groupTypes].orEmpty().mapNotNull { line ->
+                val tab = line.indexOf('\t')
+                if (tab <= 0) return@mapNotNull null
+                val type = GroupOverride.entries.firstOrNull { it.name == line.substring(0, tab) } ?: return@mapNotNull null
+                line.substring(tab + 1) to type
+            }.toMap(),
+            splitKeys = p[Keys.splitSources].orEmpty(),
+        )
+    }.distinctUntilChanged()
+
+    /** [type] null goes back to the app's guess. */
+    suspend fun setGroupType(group: String, type: GroupOverride?) {
+        context.dataStore.edit { p ->
+            val kept = p[Keys.groupTypes].orEmpty().filterNot { it.substringAfter('\t') == group }
+            p[Keys.groupTypes] = if (type == null) kept.toSet() else (kept + "${type.name}\t$group").toSet()
+        }
+    }
+
+    val playerPrefs: Flow<PlayerPrefs> = context.dataStore.data.map { p ->
+        PlayerPrefs(
+            resume = p[Keys.resume] ?: true,
+            autoFailover = p[Keys.autoFailover] ?: true,
+            matchFrameRate = p[Keys.matchFrameRate] ?: true,
+        )
+    }.distinctUntilChanged()
+
+    suspend fun savePlayerPrefs(prefs: PlayerPrefs) {
+        context.dataStore.edit {
+            it[Keys.resume] = prefs.resume
+            it[Keys.autoFailover] = prefs.autoFailover
+            it[Keys.matchFrameRate] = prefs.matchFrameRate
+        }
+    }
+
+    val lookPrefs: Flow<LookPrefs> = context.dataStore.data.map { p ->
+        LookPrefs(channelNumbers = p[Keys.channelNumbers] ?: true, dense = p[Keys.dense] ?: false)
+    }.distinctUntilChanged()
+
+    suspend fun saveLookPrefs(prefs: LookPrefs) {
+        context.dataStore.edit {
+            it[Keys.channelNumbers] = prefs.channelNumbers
+            it[Keys.dense] = prefs.dense
+        }
+    }
+
+    val autoUpdate: Flow<Boolean> = context.dataStore.data.map { it[Keys.autoUpdate] ?: true }.distinctUntilChanged()
+
+    suspend fun setAutoUpdate(on: Boolean) {
+        context.dataStore.edit { it[Keys.autoUpdate] = on }
+    }
+
+    val updateCheckedAt: Flow<Long> = context.dataStore.data.map { it[Keys.updateCheckedAt] ?: 0L }
+
+    suspend fun setUpdateCheckedAt(at: Long) {
+        context.dataStore.edit { it[Keys.updateCheckedAt] = at }
+    }
+
+    /** The full-screen player's gesture help was shown once. */
+    val gesturesSeen: Flow<Boolean> = context.dataStore.data.map { it[Keys.gesturesSeen] ?: false }.distinctUntilChanged()
+
+    suspend fun setGesturesSeen(seen: Boolean) {
+        context.dataStore.edit { it[Keys.gesturesSeen] = seen }
+    }
+
+    suspend fun setRefreshOnStart(on: Boolean) {
+        context.dataStore.edit { it[Keys.refreshOnStart] = on }
     }
 
     /** Film or episode id → where it was left. */

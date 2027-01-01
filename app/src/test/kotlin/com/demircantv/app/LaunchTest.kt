@@ -16,6 +16,12 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
@@ -103,7 +109,101 @@ class LaunchTest {
         waitFor("Ayarlar")
         compose.onNodeWithText("Ayarlar").performClick()
         waitFor("Gruplar")
-        shot("28-ayarlar")
+        shot("17-ayarlar")
+        compose.onNodeWithText("Oynatıcı").performClick()
+        waitFor("Kaldığın yerden devam")
+        shot("17-oynatici-ayarlari")
+        compose.onNodeWithText("Hakkında").performClick()
+        waitFor("Sürüm ${BuildConfig.VERSION_NAME}")
+        waitFor("Bu deneme derlemesi", substring = true) // the test build is a debug build: no update
+        shot("18-hakkinda")
+    }
+
+    @Test
+    fun aGroupsTypeCanBeCorrected() {
+        waitFor("Liste ekle")
+        loadSample()
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        try {
+            compose.onNodeWithText("Ayarlar").performClick()
+            compose.onNodeWithText("Gruplar").performClick()
+            waitFor("Haber · 2")
+            waitFor("Tahmin: adresteki /live/, /movie/ ya da /series/", substring = true)
+            shot("17-gruplar")
+            // Groups in list order: Ulusal, Haber, … — hide Haber.
+            compose.onAllNodesWithText("Gizle")[1].performClick()
+            compose.waitUntil(10_000) { vm.library.value!!.channels.none { it.name == "NTV" } }
+            waitFor("Senin seçimin")
+            assertEquals(2, vm.library.value!!.channels.size) // TRT 1 and Show TV
+
+            // Films: Filmler | Dram becomes a live group.
+            compose.onAllNodesWithText("Canlı")[3].performClick()
+            compose.waitUntil(10_000) { vm.library.value!!.movies.size == 1 }
+
+            compose.onAllNodesWithText("Tahmine dön")[0].performClick()
+            compose.waitUntil(10_000) { vm.choices.value.groupTypes.size == 1 && compose.onAllNodesWithText("Tahmine dön").fetchSemanticsNodes().size == 1 }
+            compose.onAllNodesWithText("Tahmine dön")[0].performClick()
+            compose.waitUntil(10_000) { vm.library.value!!.channels.size == 4 && vm.library.value!!.movies.size == 2 }
+        } finally {
+            // The settings store outlives the test: leave no choice behind for the next one.
+            Thread {
+                runBlocking {
+                    settings.setGroupType("Haber", null)
+                    settings.setGroupType("Filmler | Dram", null)
+                }
+            }.apply { start(); join(10_000) }
+        }
+    }
+
+    @Test
+    fun theFullScreenPlayerAnswersTouch() {
+        waitFor("Liste ekle")
+        loadSample()
+        compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }, fullscreen = true) }
+        dismissGestureHelp()
+        waitFor("Kanallar", description = true)
+        shot("21-oynatici")
+
+        // The drawer: channels beside the picture.
+        compose.onNodeWithContentDescription("Kanallar").performClick()
+        waitFor("Dokun: aç · yayın arkada sürer")
+        shot("21-kanallar")
+        compose.onNodeWithText("Habertürk").performClick()
+        compose.waitForIdle()
+        assertEquals("Habertürk", vm.player.ui.value.title)
+        compose.onNodeWithContentDescription("Kanalları kapat").performClick()
+        compose.waitForIdle()
+
+        // A swipe to the left: next channel (round the list: after Habertürk comes TRT 1).
+        compose.onRoot().performTouchInput { swipeLeft(startX = width * 0.9f, endX = width * 0.2f) }
+        compose.waitForIdle()
+        assertEquals("TRT 1", vm.player.ui.value.title)
+
+        // Up on the left half: brighter.
+        compose.onRoot().performTouchInput { swipe(Offset(width * 0.2f, height * 0.85f), Offset(width * 0.2f, height * 0.35f), 400) }
+        compose.waitForIdle()
+        assertTrue(compose.activity.window.attributes.screenBrightness >= 0.5f)
+
+        // Two fingers apart: the picture fills the screen.
+        compose.onRoot().performTouchInput {
+            pinch(center - Offset(40f, 0f), center - Offset(260f, 0f), center + Offset(40f, 0f), center + Offset(260f, 0f))
+        }
+        compose.waitForIdle()
+        assertTrue(vm.fillVideo)
+
+        // Locked: swipes do nothing until the note is tapped.
+        compose.runOnUiThread { vm.fillVideo = false }
+        if (compose.onAllNodesWithContentDescription("Ekranı kilitle").fetchSemanticsNodes().isEmpty()) {
+            compose.onRoot().performTouchInput { click(Offset(width * 0.5f, height * 0.7f)) }
+        }
+        compose.onNodeWithContentDescription("Ekranı kilitle").performClick()
+        waitFor("Ekran kilitli · açmak için dokun")
+        shot("21-kilit")
+        compose.onRoot().performTouchInput { swipeLeft(startX = width * 0.9f, endX = width * 0.2f) }
+        compose.waitForIdle()
+        assertEquals("TRT 1", vm.player.ui.value.title)
+        compose.onNodeWithText("Ekran kilitli · açmak için dokun").performClick()
+        waitFor("Geri", description = true)
     }
 
     @Test
@@ -147,6 +247,7 @@ class LaunchTest {
         compose.runOnUiThread { vm.finishImport() }
         waitFor("Show TV") // not "Listeden bir kanal seç": the settings store outlives a test, so an earlier test's last channel may start
         compose.runOnUiThread { vm.playMovie(vm.library.value!!.movies.first()) }
+        dismissGestureHelp()
         compose.onNodeWithContentDescription("Ses ve altyazı").performClick()
         waitFor("Cihazdan altyazı ekle")
         compose.onNodeWithText("Kapalı").assertExists()
@@ -182,6 +283,7 @@ class LaunchTest {
         compose.waitUntil(5_000) { vm.watchProgress.value.containsKey(film.id) }
 
         compose.runOnUiThread { vm.playMovie(film) }
+        dismissGestureHelp()
         waitFor("Kaldığın yerden: 24:55")
         assertEquals(24 * 60_000L + 55_000L, vm.player.ui.value.resumedFromMs)
         shot("kaldigin-yerden")
@@ -237,8 +339,9 @@ class LaunchTest {
         waitFor("Liste ekle")
         loadSample()
         chip("Ulusal").performClick()
+        // The filtered list is worked out off the main thread: Habertürk (Haber) goes once it is ready.
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Habertürk").fetchSemanticsNodes().isEmpty() }
         waitFor("Show TV")
-        assertTrue(compose.onAllNodesWithText("Habertürk").fetchSemanticsNodes().isEmpty())
         compose.onNodeWithText("Kanal ara").performTextInput("ntv")
         waitFor("Diğer gruplarda · 1")
         waitFor("NTV")
@@ -257,7 +360,8 @@ class LaunchTest {
         waitFor("Liste ekle")
         loadSample()
         chip("Haber").performClick()
-        waitFor("Habertürk")
+        // The filtered list is worked out off the main thread: wait until it is on screen.
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Show TV").fetchSemanticsNodes().isEmpty() }
         compose.waitForIdle()
         compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }) }
         compose.runOnUiThread { vm.zap(1) }
@@ -303,6 +407,17 @@ class LaunchTest {
     /** A filter chip (it says whether it is chosen), not a channel row that shows the same group name. */
     private fun chip(label: String) =
         compose.onNode(hasText(label) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
+
+    /** The full-screen player shows its gesture help the first time (the settings store outlives a test). */
+    private fun dismissGestureHelp() {
+        compose.waitUntil(5_000) { vm.gesturesSeen.value != null }
+        compose.waitForIdle()
+        if (compose.onAllNodesWithText("Anladım").fetchSemanticsNodes().isNotEmpty()) {
+            shot("21-hareketler")
+            compose.onNodeWithText("Anladım").performClick()
+            compose.waitForIdle()
+        }
+    }
 
     private fun loadSample() {
         File(compose.activity.filesDir, "playlist.m3u").writeText(SAMPLE)

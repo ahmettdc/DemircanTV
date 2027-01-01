@@ -24,6 +24,8 @@ android {
         targetSdk = 36 // the tablet: Galaxy Tab S11 Ultra, Android 16
         versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("versionName").orNull ?: "0.1.0"
+        // CI puts this next to the signed APK of every main build (see .github/workflows/build.yml).
+        buildConfigField("String", "UPDATE_INFO_URL", "\"https://github.com/ahmettdc/DemircanTV/releases/download/son-surum/surum.json\"")
         // Both devices are ARM (the TV may run 32-bit); leaving out x86 keeps FFmpeg's size in check.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -61,6 +63,8 @@ android {
     lint {
         // targetSdk follows the tablet (Android 16, API 36); raise it after testing on a newer Android.
         disable += "OldTargetApi"
+        // Sideloaded on two ARM devices only; x86 would add FFmpeg's size for no device (see abiFilters).
+        disable += "ChromeOsAbiSupport"
     }
 
     testOptions {

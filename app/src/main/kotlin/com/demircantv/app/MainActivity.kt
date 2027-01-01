@@ -1,6 +1,7 @@
 package com.demircantv.app
 
 import android.app.PictureInPictureParams
+import android.graphics.Rect
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -46,6 +47,8 @@ class MainActivity : ComponentActivity() {
     private fun pictureInPictureParams(): PictureInPictureParams =
         PictureInPictureParams.Builder()
             .setAspectRatio(Rational(16, 9))
+            // The window shrinks from where the picture is: the full-screen player fills the window.
+            .setSourceRectHint(Rect().also { window.decorView.getGlobalVisibleRect(it) }.takeUnless { it.isEmpty })
             .apply {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     setAutoEnterEnabled(vm.wantsPictureInPicture)
@@ -74,6 +77,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         vm.onForeground()
+        // An update's "install?" question that came while the app was in the background.
+        vm.updater.takePendingConfirm()?.let { runCatching { startActivity(it) } }
     }
 
     /** Also when the small window is closed: that stops the activity. */

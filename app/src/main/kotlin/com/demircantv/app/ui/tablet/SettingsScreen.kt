@@ -1,0 +1,532 @@
+package com.demircantv.app.ui.tablet
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.demircantv.app.BuildConfig
+import com.demircantv.app.R
+import com.demircantv.app.data.ImportState
+import com.demircantv.app.data.SourceKind
+import com.demircantv.app.data.Updater
+import com.demircantv.app.data.XtreamInfo
+import com.demircantv.app.ui.MainViewModel
+import com.demircantv.app.ui.SettingsSection
+import com.demircantv.app.ui.theme.Dtv
+import com.demircantv.core.classify.ContentType
+import com.demircantv.core.classify.GroupOverride
+import com.demircantv.core.classify.Reason
+import com.demircantv.core.library.Library
+import com.demircantv.core.util.Search
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Screen 17: the sections on the left, the chosen one on the right (one after the other when narrow). */
+@Composable
+fun SettingsScreen(vm: MainViewModel, lib: Library, modifier: Modifier) {
+    BoxWithConstraints(modifier.fillMaxHeight()) {
+        val wide = maxWidth >= 840.dp
+        val section = vm.settingsSection
+        if (wide) {
+            Row(Modifier.fillMaxSize()) {
+                SectionList(vm, section ?: SettingsSection.LISTS, Modifier.width(300.dp).fillMaxHeight())
+                Section(vm, lib, section ?: SettingsSection.LISTS, back = null, Modifier.weight(1f).fillMaxHeight())
+            }
+        } else if (section == null) {
+            SectionList(vm, null, Modifier.fillMaxSize())
+        } else {
+            BackHandler { vm.settingsSection = null }
+            Section(vm, lib, section, back = { vm.settingsSection = null }, Modifier.fillMaxSize())
+        }
+    }
+}
+
+@Composable
+private fun SectionList(vm: MainViewModel, selected: SettingsSection?, modifier: Modifier) {
+    val update by vm.updater.state.collectAsStateWithLifecycle()
+    Column(
+        modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("Ayarlar", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, modifier = Modifier.padding(start = 8.dp, bottom = 12.dp))
+        SettingsSection.entries.forEach { s ->
+            val on = s == selected
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 64.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (on) Dtv.AccentSoft else Color.Transparent)
+                    .semantics { this.selected = on }
+                    .clickable(role = Role.Tab) { vm.settingsSection = s }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(s.title, color = if (on) Color.White else Dtv.TextSoft, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(s.subtitle, color = Dtv.Muted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (s == SettingsSection.ABOUT && update is Updater.State.Ready) {
+                    Text(
+                        "Yeni sürüm",
+                        color = Dtv.OnAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Dtv.Accent).padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(LocalBottomInset.current))
+    }
+}
+
+@Composable
+private fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, back: (() -> Unit)?, modifier: Modifier) {
+    if (section == SettingsSection.GROUPS) {
+        GroupsSection(vm, lib, back, modifier)
+        return
+    }
+    Column(
+        modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        SectionTitle(section.title, back)
+        when (section) {
+            SettingsSection.LISTS -> ListsSection(vm, lib)
+            SettingsSection.PLAYER -> PlayerSection(vm)
+            SettingsSection.LOOK -> LookSection(vm)
+            SettingsSection.SYNC -> Card {
+                Text("TV ile eşitleme", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "TV uygulaması 2. aşamada gelince favoriler, kaldığın yerler ve grup düzenlemeleri ev ağında tablet ile TV arasında eşitlenecek.",
+                    color = Dtv.Muted,
+                    fontSize = 15.sp,
+                )
+            }
+            SettingsSection.ABOUT -> AboutSection(vm)
+            SettingsSection.GROUPS -> Unit
+        }
+        Spacer(Modifier.height(LocalBottomInset.current))
+    }
+}
+
+@Composable
+private fun SectionTitle(title: String, back: (() -> Unit)?) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (back != null) {
+            Text(
+                "‹ Ayarlar",
+                color = Dtv.Accent,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = back).padding(horizontal = 4.dp, vertical = 12.dp),
+            )
+        }
+        Text(title, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+    }
+}
+
+// ---------------------------------------------------------------- lists
+
+@Composable
+private fun ListsSection(vm: MainViewModel, lib: Library) {
+    val playlist by vm.playlist.collectAsStateWithLifecycle()
+    val account by vm.account.collectAsStateWithLifecycle()
+    val importState by vm.importState.collectAsStateWithLifecycle()
+    Card {
+        Text(playlist?.name ?: "Liste yok", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+        val st = lib.stats
+        Text("${st.channels} kanal · ${st.movies} film · ${st.series} dizi · ${st.mergedChannels} kanal birleşti", color = Dtv.Muted, fontSize = 15.sp)
+        playlist?.let {
+            when (it.kind) {
+                SourceKind.FILE -> "Cihazdaki dosya"
+                SourceKind.XTREAM -> "Xtream · ${hostOf(it.source)}"
+                SourceKind.URL -> hostOf(it.source)
+            }
+        }?.let { Text(it, color = Dtv.Muted, fontSize = 14.sp) }
+        account?.let { Text(accountText(it), color = Dtv.TextSoft, fontSize = 14.sp) }
+        // The last refresh's outcome: a failed one keeps the saved list, and says why.
+        when (val s = importState) {
+            is ImportState.Running -> Text("Yenileniyor: ${s.step.title.lowercase()}", color = Dtv.Muted, fontSize = 14.sp)
+            is ImportState.Failed -> Text("Son yenileme olmadı: ${s.message} Son kayıtlı liste kullanılıyor.", color = Dtv.AccentText, fontSize = 14.sp)
+            else -> Unit
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = vm::refreshNow) {
+                Icon(painterResource(R.drawable.ic_refresh), null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Şimdi yenile")
+            }
+            OutlinedButton(onClick = vm::changePlaylist) { Text("Listeyi değiştir") }
+        }
+    }
+    playlist?.let { config ->
+        Card {
+            SwitchRow(
+                "Her açılışta güncelle",
+                "Liste her açılışta yeniden indirilir. Grup türü seçimlerin korunur.",
+                config.refreshOnStart,
+            ) { vm.setRefreshOnStart(it) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- groups
+
+/** Screen 17 › Gruplar: the guessed type of every group, and the user's correction. */
+@Composable
+private fun GroupsSection(vm: MainViewModel, lib: Library, back: (() -> Unit)?, modifier: Modifier) {
+    val choices by vm.choices.collectAsStateWithLifecycle()
+    var query by rememberSaveable { mutableStateOf("") }
+    val shown = remember(lib.groups, query) {
+        val words = Search.words(query)
+        if (words.isEmpty()) lib.groups else lib.groups.filter { Search.matches(words, Search.text(listOf(it.name))) }
+    }
+    LazyColumn(
+        modifier,
+        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 20.dp + LocalBottomInset.current),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item(key = "\u0000head") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionTitle("Gruplar", back)
+                Text(
+                    "Türü uygulama tahmin eder; yanlışsa buradan düzelt. Gizlenen grup listelerde çıkmaz. Seçimin liste yenilense de korunur.",
+                    color = Dtv.Muted,
+                    fontSize = 15.sp,
+                )
+                if (lib.groups.size > 8) SearchField(query, { query = it }, "Grup ara", Modifier.fillMaxWidth())
+            }
+        }
+        items(shown, key = { it.name }) { g ->
+            val chosen = choices.groupTypes[g.name]
+            val current = chosen ?: when (g.type) {
+                ContentType.LIVE -> GroupOverride.LIVE
+                ContentType.MOVIE -> GroupOverride.MOVIE
+                ContentType.SERIES -> GroupOverride.SERIES
+                null -> GroupOverride.HIDDEN
+            }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Dtv.Panel).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${g.name} · ${g.entryCount}", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            if (chosen != null) "Senin seçimin" else "Tahmin: ${reasonText(g.reason)}",
+                            color = if (chosen != null) Dtv.AccentText else Dtv.Muted,
+                            fontSize = 14.sp,
+                        )
+                    }
+                    if (chosen != null) {
+                        TextButton(onClick = { vm.setGroupType(g.name, null) }) { Text("Tahmine dön", color = Dtv.Accent) }
+                    }
+                }
+                Segmented(
+                    labels = listOf("Canlı", "Film", "Dizi", "Gizle"),
+                    selected = GROUP_CHOICES.indexOf(current),
+                    modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+                ) { i -> vm.setGroupType(g.name, GROUP_CHOICES[i]) }
+            }
+        }
+        if (shown.isEmpty()) item(key = "\u0000empty") { EmptyNote(if (lib.groups.isEmpty()) "Listede grup yok." else "Bu adla grup yok.") }
+    }
+}
+
+private val GROUP_CHOICES = listOf(GroupOverride.LIVE, GroupOverride.MOVIE, GroupOverride.SERIES, GroupOverride.HIDDEN)
+
+// ---------------------------------------------------------------- player and look
+
+@Composable
+private fun PlayerSection(vm: MainViewModel) {
+    val prefs by vm.playerPrefs.collectAsStateWithLifecycle()
+    Card {
+        SwitchRow("Kaldığın yerden devam", "Film ve dizilerde; açılınca \"Baştan başla\" da çıkar.", prefs.resume) {
+            vm.savePlayerPrefs(prefs.copy(resume = it))
+        }
+        Divider()
+        SwitchRow(
+            "Açılmazsa sıradaki kaynağa geç",
+            "Görüntü gelmezse ya da yayın koparsa kanalın diğer kaynağı denenir. Kapalıyken hata kartından kaynağı sen seçersin.",
+            prefs.autoFailover,
+        ) { vm.savePlayerPrefs(prefs.copy(autoFailover = it)) }
+        Divider()
+        SwitchRow(
+            "Kare hızını yayına uydur",
+            "Ekran destekliyorsa 25 ya da 50 fps yayın takılmadan akar. Ekran kararması gerekiyorsa uydurulmaz.",
+            prefs.matchFrameRate,
+        ) { vm.savePlayerPrefs(prefs.copy(matchFrameRate = it)) }
+    }
+    Card {
+        Text("Dokunma hareketleri", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "Tam ekranda: solda yukarı / aşağı parlaklık, sağda ses, yana kaydır kanal (filmde sarma), iki parmak sığdır / doldur, çift dokunuş 10 sn.",
+            color = Dtv.Muted,
+            fontSize = 15.sp,
+        )
+        OutlinedButton(onClick = { vm.setGesturesSeen(false) }) { Text("Tanıtımı yeniden göster") }
+    }
+}
+
+@Composable
+private fun LookSection(vm: MainViewModel) {
+    val look by vm.lookPrefs.collectAsStateWithLifecycle()
+    Card {
+        SwitchRow("Kanal numaraları", "Canlı listede kanalın sırası.", look.channelNumbers) {
+            vm.saveLookPrefs(look.copy(channelNumbers = it))
+        }
+        Divider()
+        Text("Liste yoğunluğu", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text("Sık: bir ekranda daha çok kanal.", color = Dtv.Muted, fontSize = 14.sp)
+        Segmented(listOf("Rahat", "Sık"), if (look.dense) 1 else 0, Modifier.widthIn(max = 360.dp).fillMaxWidth()) {
+            vm.saveLookPrefs(look.copy(dense = it == 1))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- about
+
+/** Screen 18: version and automatic update. */
+@Composable
+private fun AboutSection(vm: MainViewModel) {
+    val state by vm.updater.state.collectAsStateWithLifecycle()
+    val auto by vm.autoUpdate.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    // Read again on coming back from Android's settings, where the install permission is given.
+    val life by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val canInstall = remember(life, state) { vm.updater.canInstall }
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("DemircanTV", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Sürüm ${BuildConfig.VERSION_NAME}", color = Dtv.TextSoft, fontSize = 15.sp)
+            }
+            Text(
+                "Yüklü",
+                color = Dtv.Watched,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Dtv.Watched.copy(alpha = 0.15f)).padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
+    }
+    if (!vm.updater.supported) {
+        Card {
+            Text(
+                "Bu deneme derlemesi (debug). Otomatik güncelleme yalnız GitHub'daki imzalı sürümde çalışır.",
+                color = Dtv.Muted,
+                fontSize = 15.sp,
+            )
+        }
+        return
+    }
+    when (val s = state) {
+        is Updater.State.Ready -> UpdateCard(badge = "Yeni sürüm var", title = "Sürüm ${s.release.versionName} hazır") {
+            Text("${sizeText(s.file.length())} indirildi · imza doğrulandı", color = Dtv.TextSoft, fontSize = 15.sp)
+            vm.updater.lastInstallError?.let { Text(it, color = Dtv.AccentText, fontSize = 14.sp) }
+            if (!canInstall) {
+                Text(
+                    "Kurmak için DemircanTV'ye bir kez \"bilinmeyen uygulamaları yükleme\" izni ver; sonraki güncellemeler sorusuz kurulur.",
+                    color = Dtv.AccentText,
+                    fontSize = 14.sp,
+                )
+                Button(
+                    onClick = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
+                ) { Text("İzin ver", fontWeight = FontWeight.ExtraBold) }
+            } else {
+                Text(
+                    if (s.later) "Tamam. Uygulamadan çıktığında, bir şey oynamıyorsa kurulacak."
+                    else "Kurulurken DemircanTV kapanır; sonra yeniden aç. Oynayan yayın önce durur.",
+                    color = Dtv.Muted,
+                    fontSize = 14.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = vm::installUpdate,
+                        colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
+                    ) { Text("Şimdi kur", fontWeight = FontWeight.ExtraBold) }
+                    if (!s.later) OutlinedButton(onClick = vm.updater::installLater) { Text("Sonra") }
+                }
+            }
+        }
+        is Updater.State.Installing -> UpdateCard(badge = "Kuruluyor", title = "Sürüm ${s.release.versionName} kuruluyor…") {
+            Text("Birkaç saniye içinde DemircanTV kapanacak. Sonra yeniden aç.", color = Dtv.Muted, fontSize = 14.sp)
+        }
+        is Updater.State.Downloading -> UpdateCard(badge = "İndiriliyor", title = "Sürüm ${s.release.versionName} indiriliyor") {
+            val total = s.release.size
+            if (total > 0) {
+                LinearProgressIndicator(progress = { (s.done.toFloat() / total).coerceIn(0f, 1f) }, color = Dtv.Accent, modifier = Modifier.fillMaxWidth())
+                Text("${sizeText(s.done)} / ${sizeText(total)}", color = Dtv.Muted, fontSize = 14.sp)
+            } else {
+                LinearProgressIndicator(color = Dtv.Accent, modifier = Modifier.fillMaxWidth())
+                Text(sizeText(s.done), color = Dtv.Muted, fontSize = 14.sp)
+            }
+        }
+        else -> Card {
+            Text(
+                when (s) {
+                    Updater.State.Checking -> "Yeni sürüm var mı bakılıyor…"
+                    is Updater.State.UpToDate -> "Güncel · son bakış ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(s.checkedAt))}"
+                    is Updater.State.Failed -> s.message
+                    else -> "Yeni sürümler GitHub'dan alınır."
+                },
+                color = if (s is Updater.State.Failed) Dtv.AccentText else Dtv.TextSoft,
+                fontSize = 15.sp,
+            )
+            OutlinedButton(onClick = vm::checkForUpdate, enabled = s != Updater.State.Checking) {
+                Text(if (s is Updater.State.Failed) "Yeniden dene" else "Şimdi bak")
+            }
+        }
+    }
+    Card {
+        SwitchRow(
+            "Otomatik güncelleme",
+            "Açılışta ve günde bir kez GitHub'a bakar; yeni sürümü indirip doğrular, kurmadan önce sorar.",
+            auto,
+        ) { vm.setAutoUpdate(it) }
+    }
+}
+
+@Composable
+private fun UpdateCard(badge: String, title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Dtv.Panel).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            badge,
+            color = Dtv.OnAccent,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.ExtraBold,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Dtv.Accent).padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+        Text(title, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+        content()
+    }
+}
+
+// ---------------------------------------------------------------- pieces
+
+@Composable
+private fun Card(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().widthIn(max = 860.dp).clip(RoundedCornerShape(16.dp)).background(Dtv.Panel).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) { content() }
+}
+
+@Composable
+private fun Divider() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Dtv.Line))
+}
+
+/** A title, a line on what it does, and a switch; the whole row toggles it. */
+@Composable
+private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Switch) { onChange(!checked) }
+            .padding(vertical = 4.dp),
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = Dtv.Muted, fontSize = 14.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null, // the row handles it: one target, one announcement
+            colors = SwitchDefaults.colors(checkedTrackColor = Dtv.Accent, checkedThumbColor = Color.White),
+        )
+    }
+}
+
+private fun sizeText(bytes: Long): String = String.format(Locale.forLanguageTag("tr"), "%.1f MB", bytes / 1048576.0)
+
+private fun hostOf(url: String): String = url.substringAfter("://", url).substringBefore('/').substringAfter('@')
+
+private fun reasonText(reason: Reason): String = when (reason) {
+    Reason.USER -> "senin seçimin"
+    Reason.TAG -> "listedeki tür etiketi"
+    Reason.URL_PATH -> "adresteki /live/, /movie/ ya da /series/"
+    Reason.EPISODE_NAME -> "adlarda S01E01 kalıbı"
+    Reason.EXTENSION -> "dosya uzantısı"
+    Reason.GROUP_VOTE -> "grubun çoğunluğu"
+    Reason.DEFAULT -> "ipucu yok, canlı sayıldı"
+}
+
+private fun accountText(info: XtreamInfo): String = buildList {
+    add(if (info.trial) "Deneme hesabı" else "Hesap etkin")
+    add(
+        info.expiry?.let {
+            "bitiş " + DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it * 1000))
+        } ?: "süresiz",
+    )
+    info.maxConnections?.let { add("${info.activeConnections ?: 0}/$it bağlantı") }
+}.joinToString(" · ")

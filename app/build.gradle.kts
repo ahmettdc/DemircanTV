@@ -65,6 +65,8 @@ android {
         disable += "OldTargetApi"
         // Sideloaded on two ARM devices only; x86 would add FFmpeg's size for no device (see abiFilters).
         disable += "ChromeOsAbiSupport"
+        // minSdk is the TV's Android 11 (API 30): a newer call or constant without a version check must fail CI.
+        error += listOf("NewApi", "InlinedApi")
     }
 
     testOptions {

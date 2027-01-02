@@ -75,7 +75,11 @@ Her madde bir sürüm.
    - Listeler düz Compose LazyColumn/LazyRow ile, `focusRestorer()` ve `focusGroup()` kullanılarak.
    - Kenarlarda 48/27 dp güvenli boşluk.
    - Bu sürümde canlı kanal listesi ve tam ekran oynatıcı.
-2. **Kare hızı eşleştirme**
+2. **Kare hızı eşleştirme** (yapıldı: 0.1.47; bu TV'de etkisi yok, aşağıya bak)
+   - Yapılan: `core/display/FrameRateMatch.kt` (saf, testli): aynı çözünürlükte, yenileme hızı kare hızının tam katı olan mod; 47 Hz ve üstünün en düşüğü, yoksa en yükseği (25 → 50, 23.976 → 24, 30 → 60). Tam ekran oynatıcı `preferredDisplayModeId` ile geçer, çıkarken 0'a döner; geçiş yapılırken Media3'ün ipucu kapalı. Ayar üç seçenekli: Her zaman / Film ve dizide / Kapalı (eski açık/kapalı değeri taşındı). ⋮ › Teknik bilgi'de "Ekran: 60 Hz · 25 fps: ekran başka mod sunmuyor" gibi durum satırı.
+   - **Philips 55PUS8057'de geçiş olmaz:** TV uygulamalara yalnız 3840×2160 60 Hz bildiriyor (tuş testi). Forumlarda Philips Android TV'lerde Kodi'nin de yalnız 60 Hz gördüğü anlatılıyor. 25/50 fps takılması için TV'nin kendi hareket (motion) ayarları denenebilir. TV ileride başka mod bildirirse kod değişmeden çalışır.
+   - Yapılmayan (gerek kalmadı ya da bu TV'de denenemez): ilk ~30 karenin zaman damgasından hız hesabı, HLS FRAME-RATE okuma, DisplayListener ile geçişin beklenmesi.
+   - Eski plan:
    - Format.frameRate okunur; yoksa HLS FRAME-RATE; o da yoksa ilk ~30 karenin zaman damgalarından hesaplanır.
    - Eşleme: 25/50 → 50 Hz, 24 → 24 Hz, 30/60 → 60 Hz. Aynı çözünürlükteki mod `preferredDisplayModeId` ile seçilir; çıkarken 0'a dönülür.
    - Ekran geçişi DisplayListener ile beklenir; bu sırada Media3'ün kendi kare hızı ipucu kapatılır.

@@ -114,15 +114,26 @@ data class PlayerPrefs(
     val resume: Boolean = true,
     /** A source that fails or freezes makes way for the channel's next one. */
     val autoFailover: Boolean = true,
-    /** The screen follows the video's frame rate when it can do so without a blank. */
-    val matchFrameRate: Boolean = true,
+    /**
+     * The screen follows the video's frame rate: [FRAME_RATE_ALWAYS], [FRAME_RATE_VOD] (films and
+     * episodes only: a channel change then never waits for the screen) or [FRAME_RATE_OFF].
+     */
+    val frameRate: Int = FRAME_RATE_ALWAYS,
     /** 0 quick start, 1 balanced, 2 fewer stalls; takes effect at the next start of the app. */
     val buffer: Int = 0,
     /** Subtitle size: 0 small, 1 normal, 2 large, 3 very large. */
     val subtitleSize: Int = 1,
     /** Behind the subtitle: 0 an outline only, 1 a half-see-through box, 2 a black box. */
     val subtitleBackground: Int = 0,
-)
+) {
+    val matchFrameRate: Boolean get() = frameRate != FRAME_RATE_OFF
+
+    companion object {
+        const val FRAME_RATE_ALWAYS = 0
+        const val FRAME_RATE_VOD = 1
+        const val FRAME_RATE_OFF = 2
+    }
+}
 
 /** A programme the user wants to be told about before it starts; [listId] is the list it was set in (null before it was kept). */
 data class Reminder(val channelId: String, val channelName: String, val start: Long, val stop: Long, val title: String, val listId: String? = null) {
@@ -194,6 +205,7 @@ class SettingsStore(private val context: Context) {
         val resume = booleanPreferencesKey("resume_vod")
         val autoFailover = booleanPreferencesKey("auto_failover")
         val matchFrameRate = booleanPreferencesKey("match_frame_rate")
+        val frameRate = intPreferencesKey("frame_rate")
         val buffer = intPreferencesKey("player_buffer")
         val subtitleSize = intPreferencesKey("subtitle_size")
         val subtitleBackground = intPreferencesKey("subtitle_background")
@@ -301,7 +313,8 @@ class SettingsStore(private val context: Context) {
         PlayerPrefs(
             resume = p[Keys.resume] ?: true,
             autoFailover = p[Keys.autoFailover] ?: true,
-            matchFrameRate = p[Keys.matchFrameRate] ?: true,
+            // Before the three choices it was on or off: off stays off.
+            frameRate = (p[Keys.frameRate] ?: if (p[Keys.matchFrameRate] == false) PlayerPrefs.FRAME_RATE_OFF else PlayerPrefs.FRAME_RATE_ALWAYS).coerceIn(0, 2),
             buffer = (p[Keys.buffer] ?: 0).coerceIn(0, 2),
             subtitleSize = (p[Keys.subtitleSize] ?: 1).coerceIn(0, 3),
             subtitleBackground = (p[Keys.subtitleBackground] ?: 0).coerceIn(0, 2),
@@ -312,6 +325,7 @@ class SettingsStore(private val context: Context) {
         edit {
             it[Keys.resume] = prefs.resume
             it[Keys.autoFailover] = prefs.autoFailover
+            it[Keys.frameRate] = prefs.frameRate
             it[Keys.matchFrameRate] = prefs.matchFrameRate
             it[Keys.buffer] = prefs.buffer
             it[Keys.subtitleSize] = prefs.subtitleSize

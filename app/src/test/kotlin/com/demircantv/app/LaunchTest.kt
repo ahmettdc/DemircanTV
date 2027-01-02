@@ -535,6 +535,7 @@ class LaunchTest {
         waitFor("Teknik bilgi")
         compose.onNodeWithText("Teknik bilgi").performClick()
         waitFor("Düşen kare")
+        waitFor("Ekran") // the screen's refresh rate, and whether it fits the video
         shot("21-teknik-bilgi")
         compose.runOnUiThread { vm.statsOn = false }
     }

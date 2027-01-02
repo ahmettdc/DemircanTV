@@ -375,11 +375,16 @@ private fun PlayerSection(vm: MainViewModel) {
             prefs.autoFailover,
         ) { vm.savePlayerPrefs(prefs.copy(autoFailover = it)) }
         Divider()
-        SwitchRow(
-            "Kare hızını yayına uydur",
-            "Ekran destekliyorsa 25 ya da 50 fps yayın takılmadan akar. Ekran kararması gerekiyorsa uydurulmaz.",
-            prefs.matchFrameRate,
-        ) { vm.savePlayerPrefs(prefs.copy(matchFrameRate = it)) }
+        Text("Kare hızını yayına uydur", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "Ekran destekliyorsa 25 ya da 50 fps yayın takılmadan akar; ekran geçerken bir an kararabilir. " +
+                "Ekranın sunduğu modlar Hakkında › Tuş testi'nde, o anki durum oynatıcıda ⋮ › Teknik bilgi'de.",
+            color = Dtv.Muted,
+            fontSize = 14.sp,
+        )
+        Segmented(listOf("Her zaman", "Film ve dizide", "Kapalı"), prefs.frameRate, Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
+            vm.savePlayerPrefs(prefs.copy(frameRate = it))
+        }
     }
     Card {
         Text("Tampon", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)

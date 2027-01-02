@@ -832,6 +832,9 @@ class PlayerController(
         val source: String?,
     )
 
+    /** The playing video's frames a second, or 0 while unknown (no video yet, or the stream does not say). */
+    fun videoFrameRate(): Float = player.videoFormat?.frameRate?.takeIf { it > 0f } ?: 0f
+
     fun stats(): Stats {
         val v = player.videoFormat
         val a = player.audioFormat

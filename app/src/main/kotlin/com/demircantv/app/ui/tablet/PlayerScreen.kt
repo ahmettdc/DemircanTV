@@ -1,5 +1,10 @@
 package com.demircantv.app.ui.tablet
 
+import androidx.compose.runtime.mutableFloatStateOf
+import com.demircantv.app.data.PlayerPrefs
+import com.demircantv.core.display.ScreenMode
+import com.demircantv.core.display.FrameRateMatch
+import android.view.Display
 import android.content.Context
 import android.media.AudioManager
 import android.provider.Settings
@@ -208,6 +213,8 @@ fun PlayerScreen(vm: MainViewModel) {
         }
         onDispose { stop() }
     }
+
+    FrameRateFollow(vm, window, live = ui.isLive)
 
     // With a remote the open controls start on play/pause: OK pauses, the arrows go on from there.
     val playFocus = remember { FocusRequester() }
@@ -599,12 +606,62 @@ private fun MoreMenu(
 }
 
 /** Resolution, codecs, bitrate, buffer and the source, refreshed every second; stays while the controls hide. */
+/**
+ * Settings › Oynatıcı › Kare hızı: while the full-screen player is up, the screen takes the mode
+ * whose refresh rate is a multiple of the video's (FrameRateMatch); back to the system's choice on
+ * leaving. Media3's own hint is off meanwhile, so the two do not pull different ways. A screen
+ * with a single mode (the Philips TV) simply stays.
+ */
+@Composable
+private fun FrameRateFollow(vm: MainViewModel, window: Window?, live: Boolean) {
+    val prefs by vm.playerPrefs.collectAsStateWithLifecycle()
+    val wanted = when (prefs.frameRate) {
+        PlayerPrefs.FRAME_RATE_ALWAYS -> true
+        PlayerPrefs.FRAME_RATE_VOD -> !live
+        else -> false
+    }
+    var fps by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            fps = vm.player.videoFrameRate()
+            delay(1_000)
+        }
+    }
+    var chosen by remember { mutableIntStateOf(0) }
+    LaunchedEffect(fps, wanted, window) {
+        val w = window ?: return@LaunchedEffect
+        val display = w.decorView.display ?: return@LaunchedEffect
+        if (!wanted) {
+            chosen = 0
+        } else if (fps > 0f) {
+            val current = display.mode.toScreenMode()
+            // Once switched the mode fits, and stays; a mode that does not fit is replaced, or let go.
+            if (!FrameRateMatch.fits(current.refreshRate, fps)) {
+                chosen = FrameRateMatch.pick(display.supportedModes.map { it.toScreenMode() }, current, fps)?.id ?: 0
+            }
+        }
+        if (w.attributes.preferredDisplayModeId != chosen) w.attributes = w.attributes.apply { preferredDisplayModeId = chosen }
+        vm.player.matchFrameRate(prefs.matchFrameRate && chosen == 0)
+    }
+    DisposableEffect(window) {
+        onDispose {
+            window?.let { w -> if (w.attributes.preferredDisplayModeId != 0) w.attributes = w.attributes.apply { preferredDisplayModeId = 0 } }
+            vm.player.matchFrameRate(vm.playerPrefs.value.matchFrameRate)
+        }
+    }
+}
+
+private fun Display.Mode.toScreenMode() = ScreenMode(modeId, physicalWidth, physicalHeight, refreshRate)
+
 @Composable
 private fun StatsOverlay(vm: MainViewModel, modifier: Modifier) {
     var stats by remember { mutableStateOf(vm.player.stats()) }
-    LaunchedEffect(Unit) {
+    var screen by remember { mutableStateOf<String?>(null) }
+    val display = LocalView.current.display
+    LaunchedEffect(display) {
         while (true) {
             stats = vm.player.stats()
+            screen = display?.let { d -> FrameRateMatch.describe(d.supportedModes.map { it.toScreenMode() }, d.mode.toScreenMode(), vm.player.videoFrameRate()) }
             delay(1_000)
         }
     }
@@ -615,6 +672,7 @@ private fun StatsOverlay(vm: MainViewModel, modifier: Modifier) {
         stats.connection?.let { "Hız tahmini" to it },
         "Tampon" to "${stats.bufferSeconds} sn",
         "Düşen kare" to stats.droppedFrames.toString(),
+        screen?.let { "Ekran" to it },
         stats.source?.let { "Kaynak" to it },
     )
     Column(

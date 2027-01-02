@@ -198,14 +198,14 @@ fun SeriesTab(vm: MainViewModel, lib: Library, modifier: Modifier) {
 private const val FAVORITES = MainViewModel.FAVORITES_GROUP
 
 /** In the chosen chip: all (null), the favourites, or one group of the list. */
-private fun inVodGroup(id: String, itemGroup: String, group: String?, favorites: Set<String>): Boolean = when (group) {
+internal fun inVodGroup(id: String, itemGroup: String, group: String?, favorites: Set<String>): Boolean = when (group) {
     null -> true
     FAVORITES -> id in favorites
     else -> itemGroup == group
 }
 
 /** "Tümü", then "Favoriler" when [favorites] is given (its count, empty too), then every group. */
-private fun groupChips(groups: List<String>, favorites: Int? = null): List<ChipItem> {
+internal fun groupChips(groups: List<String>, favorites: Int? = null): List<ChipItem> {
     val counts = groups.groupingBy { it }.eachCount()
     val short = shortNames(counts.keys)
     return listOfNotNull(
@@ -215,7 +215,7 @@ private fun groupChips(groups: List<String>, favorites: Int? = null): List<ChipI
 }
 
 /** "2.345 film", or while a group or a search narrows it, "12 / 2.345 film". */
-private fun countText(total: Int, shown: Int, filtering: Boolean, word: String): String =
+internal fun countText(total: Int, shown: Int, filtering: Boolean, word: String): String =
     if (filtering) "${trNumber(shown)} / ${trNumber(total)} $word" else "${trNumber(total)} $word"
 
 @Composable

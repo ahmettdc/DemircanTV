@@ -1278,6 +1278,43 @@ class LaunchTest {
         }
     }
 
+    /** The TV's Filmler and Diziler: posters that answer OK, and red's choices. */
+    @Test
+    @Config(sdk = [30], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun theTvHasItsOwnFilmsAndSeries() {
+        waitFor("Liste ekle")
+        loadSample()
+        val lib = vm.library.value!!
+        val film = lib.movies.first { it.title == "Kara Şövalye" }
+        val settings = (compose.activity.application as DemircanApp).container.settings
+        try {
+            compose.runOnUiThread { vm.setForceTvUi(true) }
+            compose.waitUntil(5_000) { vm.tvUi.value }
+            compose.runOnUiThread { vm.tab = HomeTab.MOVIES }
+            waitFor("2 film")
+            shot("41-tv-filmler")
+            fun poster(title: String) = compose.onAllNodes(hasText(title) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).onFirst()
+            // Red or a long OK: the choices.
+            poster("Kara Şövalye").performSemanticsAction(SemanticsActions.OnLongClick)
+            waitFor("İzlendi olarak işaretle")
+            compose.onNodeWithText("İzlendi olarak işaretle").performClick()
+            compose.waitUntil(5_000) { vm.watchProgress.value[film.id]?.finished == true }
+            // OK plays.
+            poster("Kara Şövalye").performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitUntil(5_000) { vm.screen == Screen.Player }
+            compose.runOnUiThread { vm.back() }
+
+            compose.runOnUiThread { vm.tab = HomeTab.SERIES }
+            waitFor("1 dizi")
+            poster("Kuzey Güney").performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitUntil(5_000) { vm.screen is Screen.SeriesDetail }
+        } finally {
+            offMain { settings.setWatched(listOf(film.id to null), watched = false) }
+            compose.runOnUiThread { vm.setForceTvUi(false) }
+            compose.waitUntil(5_000) { !vm.tvUi.value }
+        }
+    }
+
     private fun press(code: Int) {
         compose.runOnUiThread {
             compose.activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))

@@ -88,6 +88,11 @@ fun SettingsScreen(vm: MainViewModel, shown: Library, modifier: Modifier) {
         ) { KeyTestSection(vm) { vm.keyTestOpen = false } }
         return
     }
+    // With a remote: the TV's own list of sections beside the section.
+    if (LocalTvUi.current) {
+        com.demircantv.app.ui.tv.TvSettings(vm, lib, modifier)
+        return
+    }
     BoxWithConstraints(modifier.fillMaxHeight()) {
         val wide = maxWidth >= 840.dp
         val section = vm.settingsSection
@@ -151,7 +156,7 @@ private fun SectionList(vm: MainViewModel, selected: SettingsSection?, modifier:
 }
 
 @Composable
-private fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, back: (() -> Unit)?, modifier: Modifier) {
+internal fun Section(vm: MainViewModel, lib: Library, section: SettingsSection, back: (() -> Unit)?, modifier: Modifier) {
     val parental by vm.parental.collectAsStateWithLifecycle()
     if (section == SettingsSection.GROUPS && parental.active && vm.categoriesGuarded) {
         Column(modifier.padding(horizontal = 24.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {

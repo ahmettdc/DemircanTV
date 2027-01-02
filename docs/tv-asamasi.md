@@ -66,7 +66,8 @@ Her madde bir sürüm.
    - Yapılan: `ui/tv/TvHome.kt` (tv-material 1.1.0 NavigationDrawer, odak gelince açılır; kenarlarda 48/27 dp) ve `ui/tv/TvLiveScreen.kt` (gruplar · kanallar · önizleme; `focusRestorer`, tv `ListItem` odakta açık zemin). OK oynatır, oynayanda OK tam ekran; Yeşil favori, Kırmızı (ya da uzun OK) seçenekler. Tam ekranda ekran kilidi TV'de gizli. `HomeScreen` TV'de `TvHome`'a geçer; diyaloglar (PIN dahil) `TabletContent`'te çizilmeye devam eder.
    - Filmler ve Diziler (`ui/tv/TvVodScreens.kt`): gruplar solda, afiş ızgarası sağda (tv `Card`, odakta %8 büyür), başta "İzlemeye devam et" satırı. OK açar (film oynar, dizi sayfası açılır), Yeşil favori, Kırmızı ya da uzun OK seçenekler (izlendi, favori; devam satırında "kaldır").
    - Dizi sayfası (`ui/tv/TvSeriesPage.kt`): solda afiş, "S1 B3 devam et/izle" (ilk izlenmemiş bölüm; odak burada başlar) ve favori; sağda sezon düğmeleri, sezonu izlendi işaretleme ve bölüm listesi. OK oynatır, Kırmızı ya da uzun OK: izlendi / buraya kadar hepsi.
-   - Bilinen: tv-material satırları dokunmaya cevap vermez; "TV arayüzünü zorla" ile tablette yalnız klavye/kumanda ile denenir. Rehber ve Ayarlar şimdilik tabletin ekranları (TV çekmecesinin yanında).
+   - Ayarlar (`ui/tv/TvSettings.kt`): bölümler solda (tv `ListItem`), odaktaki bölüm sağda hemen açılır (OK gerekmez). Bölüm içerikleri tabletinkiyle aynı (`Section`), anahtar ve düğmeler odak çerçevesiyle gezilir. Eşitleme 3. adımla gelecek.
+   - Bilinen: tv-material satırları dokunmaya cevap vermez; "TV arayüzünü zorla" ile tablette yalnız klavye/kumanda ile denenir. Rehber şimdilik tabletin ekranı (TV çekmecesinin yanında).
    - Kalan (eski plan maddeleri):
    - `androidx.tv:tv-material` (güncel sürümüne bakılacak): odakta büyüyen Surface/Card/Button ve NavigationDrawer.
    - Listeler düz Compose LazyColumn/LazyRow ile, `focusRestorer()` ve `focusGroup()` kullanılarak.

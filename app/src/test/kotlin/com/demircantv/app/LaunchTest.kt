@@ -1329,6 +1329,34 @@ class LaunchTest {
         }
     }
 
+    /** The TV's Ayarlar: the sections on the left open on the right; their switches still work. */
+    @Test
+    @Config(sdk = [30], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun theTvHasItsOwnSettings() {
+        waitFor("Liste ekle")
+        loadSample()
+        val before = vm.lookPrefs.value.channelNumbers
+        try {
+            compose.runOnUiThread { vm.setForceTvUi(true) }
+            compose.waitUntil(5_000) { vm.tvUi.value }
+            compose.runOnUiThread { vm.tab = HomeTab.SETTINGS }
+            waitFor("Listeler")
+            compose.onAllNodes(hasText("Görünüm") and SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)).onFirst()
+                .performSemanticsAction(SemanticsActions.OnClick)
+            waitFor("Arayüz ölçeği")
+            shot("43-tv-ayarlar")
+            compose.onNodeWithText("Kanal numaraları").performClick()
+            compose.waitUntil(5_000) { vm.lookPrefs.value.channelNumbers != before }
+            compose.runOnUiThread { vm.settingsSection = SettingsSection.ABOUT }
+            waitFor("Tuş testini aç")
+        } finally {
+            compose.runOnUiThread { vm.saveLookPrefs(vm.lookPrefs.value.copy(channelNumbers = before)) }
+            compose.waitUntil(5_000) { vm.lookPrefs.value.channelNumbers == before }
+            compose.runOnUiThread { vm.setForceTvUi(false) }
+            compose.waitUntil(5_000) { !vm.tvUi.value }
+        }
+    }
+
     private fun press(code: Int) {
         compose.runOnUiThread {
             compose.activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))

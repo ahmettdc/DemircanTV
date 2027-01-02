@@ -1357,6 +1357,47 @@ class LaunchTest {
         }
     }
 
+    /** The TV's Rehber: the channel in focus shows its schedule by day; OK on a programme opens its window. */
+    @Test
+    @Config(sdk = [30], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun theTvHasItsOwnGuide() {
+        waitFor("Liste ekle")
+        loadSample()
+        val epg = (compose.activity.application as DemircanApp).container.epg
+        val listId = vm.playlist.value?.id ?: PlaylistConfig.MAIN_ID
+        val now = System.currentTimeMillis()
+        val half = 30 * 60_000L
+        val start = now - now % half
+        val byName = vm.library.value!!.channels.associateBy { it.name }
+        val guide = Guide.of(
+            mapOf(
+                byName.getValue("TRT 1").id to listOf(
+                    Programme(start - 2 * half, start + half, "Ana Haber", category = "Haber"),
+                    Programme(start + half, start + 4 * half, "Kuruluş Osman", subtitle = "152. Bölüm"),
+                ),
+                byName.getValue("NTV").id to listOf(Programme(start - 3 * half, start + half, "NTV Haber")),
+            ),
+            now,
+        )
+        runBlocking { epg.showForTest(listId, guide) }
+        try {
+            compose.runOnUiThread { vm.setForceTvUi(true) }
+            compose.waitUntil(5_000) { vm.tvUi.value }
+            compose.runOnUiThread { vm.tab = HomeTab.GUIDE }
+            waitFor("Rehberi olanlar")
+            waitFor("Kuruluş Osman")
+            shot("44-tv-rehber")
+            compose.onAllNodes(hasText("Kuruluş Osman") and SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)).onFirst()
+                .performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitUntil(5_000) { vm.programmeInfo?.programme?.title == "Kuruluş Osman" }
+            compose.runOnUiThread { vm.programmeInfo = null }
+        } finally {
+            runBlocking { epg.showForTest(listId, Guide.EMPTY) }
+            compose.runOnUiThread { vm.setForceTvUi(false) }
+            compose.waitUntil(5_000) { !vm.tvUi.value }
+        }
+    }
+
     private fun press(code: Int) {
         compose.runOnUiThread {
             compose.activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))

@@ -251,7 +251,7 @@ internal fun ProgrammeDialog(vm: MainViewModel) {
 
 // ---------------------------------------------------------------- the guide tab
 
-private const val WITH_GUIDE = "\u0000epg"
+internal const val WITH_GUIDE = "\u0000epg"
 private val CHANNEL_COLUMN = 176.dp
 private val ROW_HEIGHT = 64.dp
 private val MINUTE = 4.dp
@@ -466,7 +466,7 @@ private fun GuideRow(
 }
 
 @Composable
-private fun GuideEmpty(vm: MainViewModel, enabled: Boolean, state: EpgRepository.State) {
+internal fun GuideEmpty(vm: MainViewModel, enabled: Boolean, state: EpgRepository.State) {
     Column(Modifier.fillMaxWidth().padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when {
             !enabled -> Text("Yayın akışı kapalı.", color = Dtv.TextSoft, fontSize = 17.sp)

@@ -33,7 +33,6 @@ import com.demircantv.app.R
 import com.demircantv.app.data.Updater
 import com.demircantv.app.ui.HomeTab
 import com.demircantv.app.ui.MainViewModel
-import com.demircantv.app.ui.tablet.GuideTab
 import com.demircantv.app.ui.tablet.SettingsScreen
 import com.demircantv.app.ui.theme.Dtv
 import com.demircantv.core.library.Library
@@ -63,8 +62,7 @@ internal val TV_TOP = 27.dp
 
 /**
  * The TV's home (stage 2, step 1): a drawer on the left that opens when the focus reaches it, and
- * the tab beside it. Canlı TV, Filmler, Diziler and Ayarlar have their own remote-control screens;
- * Rehber is still the tablet's for now.
+ * the tab beside it. Every tab has its own remote-control screen.
  */
 @Composable
 fun TvHome(vm: MainViewModel) {
@@ -95,7 +93,7 @@ fun TvHome(vm: MainViewModel) {
                         HomeTab.LIVE -> TvLiveScreen(vm, lib, Modifier.fillMaxSize().padding(start = 16.dp, end = TV_SIDE, top = TV_TOP, bottom = TV_TOP))
                         HomeTab.MOVIES -> TvMoviesScreen(vm, lib, Modifier.fillMaxSize().padding(start = 16.dp, end = TV_SIDE, top = TV_TOP, bottom = 0.dp))
                         HomeTab.SERIES -> TvSeriesScreen(vm, lib, Modifier.fillMaxSize().padding(start = 16.dp, end = TV_SIDE, top = TV_TOP, bottom = 0.dp))
-                        HomeTab.GUIDE -> GuideTab(vm, lib, Modifier.fillMaxSize().padding(end = TV_SIDE - 16.dp, top = TV_TOP - 12.dp))
+                        HomeTab.GUIDE -> TvGuideScreen(vm, lib, Modifier.fillMaxSize().padding(start = 16.dp, end = TV_SIDE, top = TV_TOP, bottom = TV_TOP))
                         HomeTab.SETTINGS -> SettingsScreen(vm, lib, Modifier.fillMaxSize().padding(start = 16.dp, end = TV_SIDE, top = TV_TOP))
                     }
                 }

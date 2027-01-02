@@ -1,5 +1,6 @@
 package com.demircantv.app.ui
 
+import com.demircantv.app.data.ListTransfer
 import java.io.IOException
 import java.io.File
 import kotlinx.coroutines.withContext
@@ -432,6 +433,11 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     val tvUi: StateFlow<Boolean> = settings.forceTvUi.map { isTvDevice || it }.stateIn(viewModelScope, SharingStarted.Eagerly, isTvDevice)
     /** The remote's keys, handed over by the activity to whichever screen listens (see [RemoteKeyDispatch]). */
     val keys = RemoteKeyDispatch()
+
+    /** Lists from the tablet to the TV (Ayarlar › Listeler); the dialogs are open while these are true. */
+    val transfer = ListTransfer(app, settings, viewModelScope)
+    var receiveOpen by mutableStateOf(false)
+    var sendOpen by mutableStateOf(false)
     /** Null until read: the gesture help must not flash up before the stored answer is known. */
     val gesturesSeen: StateFlow<Boolean?> = settings.gesturesSeen.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val updater = container.updater
@@ -1856,7 +1862,19 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         if (hidden) stopPlayback()
     }
 
+    init {
+        // Lists from a tablet on a TV with none yet: the one in use there starts here too.
+        transfer.onReceived = {
+            viewModelScope.launch {
+                val now = settings.playlist.first()
+                if (now != null && library.value == null) activate(now, keepPrevious = false)
+            }
+        }
+    }
+
     override fun onCleared() {
+        transfer.stopReceiving()
+        transfer.stopSending()
         player.release()
     }
 

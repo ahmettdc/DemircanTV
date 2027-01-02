@@ -1399,6 +1399,36 @@ class LaunchTest {
         }
     }
 
+    /** The TV takes lists from the tablet: the button on its first form, and the tablet's "TV'ye gönder". */
+    @Test
+    fun listsGoFromTheTabletToTheTv() {
+        waitFor("Liste ekle")
+        try {
+            compose.runOnUiThread { vm.setForceTvUi(true) }
+            compose.waitUntil(5_000) { vm.tvUi.value }
+            compose.onNodeWithText("Tabletten al").performClick()
+            waitFor("Tabletten liste al")
+            // The test machine may have no home network: either its address or the note.
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText("Tablette DemircanTV'yi aç", substring = true).fetchSemanticsNodes().isNotEmpty() ||
+                    compose.onAllNodesWithText("Ev ağı bulunamadı", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            shot("45-tv-tabletten-al")
+            compose.onNodeWithText("Kapat").performClick()
+            compose.waitUntil(5_000) { !vm.receiveOpen }
+        } finally {
+            compose.runOnUiThread { vm.setForceTvUi(false) }
+            compose.waitUntil(5_000) { !vm.tvUi.value }
+        }
+        loadSample()
+        compose.runOnUiThread { vm.sendOpen = true }
+        waitFor("Listeleri TV'ye gönder")
+        waitFor("TV aranıyor…")
+        shot("45-tablet-tvye-gonder")
+        compose.onNodeWithText("Kapat").performClick()
+        compose.waitUntil(5_000) { !vm.sendOpen }
+    }
+
     private fun press(code: Int) {
         compose.runOnUiThread {
             compose.activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))

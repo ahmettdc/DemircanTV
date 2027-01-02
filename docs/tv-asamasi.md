@@ -85,7 +85,12 @@ Her madde bir sürüm.
    - Ekran geçişi DisplayListener ile beklenir; bu sırada Media3'ün kendi kare hızı ipucu kapatılır.
    - Mod seçimi core'da saf, testli bir fonksiyon olacak.
    - Ayar açık/kapalı yerine üç seçenekli olacak: Her zaman / Yalnız film ve dizi / Kapalı. Eski değer yeni ayara taşınacak.
-3. **Eşleştirme ve "Tabletten listeyi gönder"**
+3. **Eşleştirme ve "Tabletten listeyi gönder"** (ilk sürüm yapıldı: 0.1.48)
+   - Yapılan: `core/pair/Pairing.kt` (saf, testli) ve `app/data/ListTransfer.kt`. TV: Ayarlar › Listeler › Tabletten al (ve TV'nin ilk formunda turuncu düğme) dinler, NSD ile `_demircantv._tcp` duyurur, elle yazmak için IP:port gösterir. Tablet: Ayarlar › Listeler › TV'ye gönder, TV'leri bulur ya da adresi alır.
+   - **Protokol değişti:** plandaki "ECDH + koda bağlı HKDF + HMAC" aktif araya girene karşı zayıftı (araya giren, yakaladığı tek bir doğrulama değerinden 6 haneli kodu bilgisayarda çözebilirdi). Yerine taahhütlü kısa doğrulama kodu (ZRTP / Bluetooth sayısal karşılaştırma gibi): tablet önce P-256 anahtarının özetini gönderir, TV anahtarını, tablet sonra anahtarını açar; iki taraf ECDH sırrı ve bütün konuşmadan aynı 6 haneyi türetir. TV gösterir, kullanıcı tablete yazar; tablet yanlışta hiçbir şey göndermez (3 deneme). Sonra tablet kanıtlar, TV kanıtlar, listeler tek AES-GCM çerçevede gider. TV 3 yanlış kanıtta kilitlenir.
+   - Giden: dosya olmayan listeler (ad, adres ya da Xtream hesabı, rehber adresi) ve kullanılan liste. TV yeni olanları ekler (aynı adres varsa atlar), kendi kullandığını korur; hiç listesi yoksa gelen kullanılanı açar.
+   - Yapılmayan: eşleştirme anahtarının saklanması (SecretBox) ve sürekli eşitleme; 7. adımda. Tabletten TV'ye QR (kamera) yok; kod elle yazılır.
+   - Eski plan:
    - NsdManager `_demircantv._tcp`; TV 6 haneli bir kod gösterir.
    - ECDH P-256 ile anahtar anlaşması, koda bağlı HKDF ve HMAC; 3 yanlış denemede kilit.
    - Anahtar SecretBox'ta saklanır, trafik AES-GCM ile şifrelenir. IP adresi elle de girilebilir.

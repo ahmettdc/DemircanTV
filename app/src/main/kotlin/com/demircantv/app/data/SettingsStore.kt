@@ -617,6 +617,49 @@ class SettingsStore(private val context: Context) {
      * only with [secrets] (the file's sealed part, opened with its password): its lists are added,
      * replacing lists with the same id.
      */
+    /** The lists to send to the TV (Ayarlar › Listeler › TV'ye gönder): every one but files, which stay on this device. */
+    suspend fun listsForTransfer(): String {
+        val raw = lists.first()
+        val all = raw.first.filterNot { it.isFile }
+        return JSONObject()
+            .put("v", 1)
+            .put("lists", JSONArray(encode(all)))
+            .put("active", raw.second?.takeIf { id -> all.any { it.id == id } } ?: JSONObject.NULL)
+            .toString()
+    }
+
+    /**
+     * Takes the lists a tablet sent: each one not here yet (by its address) is added, under an id of
+     * its own when that id is taken. The list in use stays; with none, the sender's becomes it.
+     * Returns the names added.
+     */
+    suspend fun receiveLists(json: String): List<String> {
+        val o = runCatching { JSONObject(json) }.getOrNull() ?: throw java.io.IOException("Gelen liste okunamadı.")
+        val incoming = listsFromJson(o.optJSONArray("lists")?.toString() ?: "[]").filterNot { it.isFile }
+        val wantedActive = o.optString("active").takeIf { !o.isNull("active") }
+        val added = ArrayList<String>()
+        edit { p ->
+            val raw = RawLists(p[Keys.playlists], p[Keys.activePlaylist], legacy(p))
+            val before = raw.decodeForChange() // throws rather than write over lists it cannot open
+            val all = before.toMutableList()
+            var newActive: String? = null
+            incoming.forEach { c ->
+                if (all.any { it.source == c.source && it.kind == c.kind }) return@forEach
+                val id = if (all.any { it.id == c.id }) PlaylistConfig.newId() else c.id
+                all += c.copy(id = id)
+                added += c.name
+                if (c.id == wantedActive) newActive = id
+            }
+            if (added.isEmpty()) return@edit
+            p[Keys.playlists] = box.encrypt(encode(all))
+            p[Keys.activePlaylist] = raw.active?.takeIf { id -> all.any { it.id == id } } ?: newActive ?: all.first().id
+            listOf(Keys.playlistName, Keys.playlistSource, Keys.playlistKind).forEach { p.remove(it) }
+            p.remove(Keys.playlistIsFile)
+            p.remove(Keys.refreshOnStart)
+        }
+        return added
+    }
+
     suspend fun restore(values: Map<String, Any>, secrets: JSONObject?) {
         edit { p ->
             p.asMap().keys.filter { it.name !in NOT_IN_BACKUP }.forEach { p.remove(it) }

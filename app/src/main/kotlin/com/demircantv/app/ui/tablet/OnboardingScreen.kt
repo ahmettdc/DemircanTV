@@ -141,6 +141,14 @@ private fun OnboardingForm(vm: MainViewModel) {
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(if (existing != null) "Listeyi düzenle" else "Liste ekle", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                // On the TV the easiest way: the tablet sends its lists.
+                if (tv) {
+                    Button(
+                        onClick = { vm.receiveOpen = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = Dtv.Accent, contentColor = Dtv.OnAccent),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Tabletten al", fontWeight = FontWeight.ExtraBold) }
+                }
                 Segmented(
                     labels = listOf("Bağlantı", "Dosyadan", "Xtream"),
                     selected = mode,

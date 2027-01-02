@@ -88,6 +88,8 @@ private fun TabletContent(vm: MainViewModel) {
     TracksDialog(vm)
     SleepDialog(vm)
     ProgrammeDialog(vm)
+    ReceiveListsDialog(vm)
+    SendListsDialog(vm)
     PinDialog(vm) // last: over whichever dialog asked for it
 }
 

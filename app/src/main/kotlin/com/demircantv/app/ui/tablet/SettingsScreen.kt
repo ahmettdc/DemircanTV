@@ -221,6 +221,18 @@ private fun ListsSection(vm: MainViewModel, lib: Library) {
     val account by vm.account.collectAsStateWithLifecycle()
     val importState by vm.importState.collectAsStateWithLifecycle()
     var deleting by remember { mutableStateOf<PlaylistConfig?>(null) }
+    // Between the tablet and the TV: the TV takes, the tablet sends.
+    Card {
+        if (LocalTvUi.current) {
+            Text("Tabletten liste al", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("Listeleri tabletten gönder; burada kumandayla yazmak gerekmez. Ev ağında, şifreli.", color = Dtv.Muted, fontSize = 14.sp)
+            OutlinedButton(onClick = { vm.receiveOpen = true }) { Text("Tabletten al") }
+        } else {
+            Text("Listeleri TV'ye gönder", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("TV'de Ayarlar › Listeler › Tabletten liste al'ı aç, sonra buradan gönder. Ev ağında, şifreli.", color = Dtv.Muted, fontSize = 14.sp)
+            OutlinedButton(onClick = { vm.sendOpen = true }, enabled = lists.any { !it.isFile }) { Text("TV'ye gönder") }
+        }
+    }
     // The one in use first, then the others in the order they were added.
     val ordered = lists.sortedByDescending { it.id == playlist?.id }
     ordered.forEach { config ->

@@ -1877,8 +1877,8 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         val id = settings.lastChannel.first() ?: return
         val channel = library.value?.channels?.firstOrNull { it.id == id }?.takeUnless(::isLocked) ?: return
         val order = settings.sourceOrder.first()
-        // A channel chosen while the store was read stays: the last one does not replace it.
-        if (currentChannelId != null) return
+        // Anything chosen while the store was read (a channel, a film) stays: the last channel does not replace it.
+        if (currentChannelId != null || player.ui.value.active) return
         playChannel(channel, order, fullscreen = false)
     }
 

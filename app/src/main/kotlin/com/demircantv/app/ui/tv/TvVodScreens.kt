@@ -335,7 +335,7 @@ private fun Badge(icon: Int, label: String, tint: Color) {
 
 /** What red or a long OK offers: a short list of buttons, OK picks one, Back closes. */
 @Composable
-private fun ChoicesDialog(title: String, items: List<Pair<String, () -> Unit>>, onDismiss: () -> Unit) {
+internal fun ChoicesDialog(title: String, items: List<Pair<String, () -> Unit>>, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Dtv.Panel,

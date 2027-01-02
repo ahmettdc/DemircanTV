@@ -74,7 +74,7 @@ private fun TabletContent(vm: MainViewModel) {
                         Screen.Start -> StartScreen(vm)
                         Screen.Home -> HomeScreen(vm)
                         Screen.Player -> PlayerScreen(vm)
-                        is Screen.SeriesDetail -> SeriesScreen(vm, screen.seriesId)
+                        is Screen.SeriesDetail -> if (tv) com.demircantv.app.ui.tv.TvSeriesPage(vm, screen.seriesId) else SeriesScreen(vm, screen.seriesId)
                     }
                 }
             }

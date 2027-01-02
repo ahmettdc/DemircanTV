@@ -1308,8 +1308,22 @@ class LaunchTest {
             waitFor("1 dizi")
             poster("Kuzey Güney").performSemanticsAction(SemanticsActions.OnClick)
             compose.waitUntil(5_000) { vm.screen is Screen.SeriesDetail }
+            // The series page: seasons, episodes, and "go on" from the first one not seen.
+            waitFor("S1 B1 izle")
+            waitFor("B2 · ", substring = true)
+            shot("42-tv-dizi")
+            compose.onNodeWithText("2. Sezon").performSemanticsAction(SemanticsActions.OnClick)
+            waitFor("1 bölümden 0 izlendi", substring = true)
+            compose.onNodeWithText("1. Sezon").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onAllNodes(hasText("B2 · ", substring = true) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).onFirst()
+                .performSemanticsAction(SemanticsActions.OnLongClick)
+            waitFor("Buraya kadar hepsini izlendi işaretle")
+            compose.onNodeWithText("Buraya kadar hepsini izlendi işaretle").performClick()
+            val episodes = lib.series.first { it.title == "Kuzey Güney" }.episodes
+            compose.waitUntil(5_000) { episodes.take(2).all { vm.watchProgress.value[it.id]?.finished == true } }
+            waitFor("S2 B1 izle")
         } finally {
-            offMain { settings.setWatched(listOf(film.id to null), watched = false) }
+            offMain { settings.setWatched((listOf(film.id) + lib.series.flatMap { it.episodes }.map { it.id }).map { it to null }, watched = false) }
             compose.runOnUiThread { vm.setForceTvUi(false) }
             compose.waitUntil(5_000) { !vm.tvUi.value }
         }

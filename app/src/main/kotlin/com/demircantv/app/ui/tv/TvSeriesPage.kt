@@ -163,7 +163,7 @@ fun TvSeriesPage(vm: MainViewModel, seriesId: String) {
                                 selected = false,
                                 onClick = { vm.playEpisode(series, ep) },
                                 onLongClick = { choices = ep.id },
-                                modifier = Modifier.onPreviewKeyEvent { e ->
+                                modifier = Modifier.okPress(onClick = { vm.playEpisode(series, ep) }, onHold = { choices = ep.id }).onPreviewKeyEvent { e ->
                                     val red = e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_PROG_RED
                                     if (red && e.type == KeyEventType.KeyUp) choices = ep.id
                                     red

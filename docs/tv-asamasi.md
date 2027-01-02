@@ -68,6 +68,7 @@ Her madde bir sürüm.
    - Dizi sayfası (`ui/tv/TvSeriesPage.kt`): solda afiş, "S1 B3 devam et/izle" (ilk izlenmemiş bölüm; odak burada başlar) ve favori; sağda sezon düğmeleri, sezonu izlendi işaretleme ve bölüm listesi. OK oynatır, Kırmızı ya da uzun OK: izlendi / buraya kadar hepsi.
    - Ayarlar (`ui/tv/TvSettings.kt`): bölümler solda (tv `ListItem`), odaktaki bölüm sağda hemen açılır (OK gerekmez). Bölüm içerikleri tabletinkiyle aynı (`Section`), anahtar ve düğmeler odak çerçevesiyle gezilir. Eşitleme 3. adımla gelecek.
    - Rehber (`ui/tv/TvGuideScreen.kt`): tabletteki zaman ızgarası yerine gruplar · kanallar · odaktaki kanalın güne göre yayın akışı (açılışta "şimdi"ye kaydırılır). OK programda program penceresini (hatırlatma, arşivden izle), kanalda tam ekranı açar. Plan 6. adımdaki saat şeridi ve FF/REW ±2 saat bu düzende gerekmedi.
+   - Uzun OK (`ui/tv/TvKeys.kt`, `OkPress`): seçenekler penceresi OK bırakılınca açılır; önceden basılıyken açılıyor, bırakma pencereyi kapatıyordu.
    - Bilinen: tv-material satırları dokunmaya cevap vermez; "TV arayüzünü zorla" ile tablette yalnız klavye/kumanda ile denenir. Bütün sekmeler TV görünümünde (TV çekmecesinin yanında).
    - Kalan (eski plan maddeleri):
    - `androidx.tv:tv-material` (güncel sürümüne bakılacak): odakta büyüyen Surface/Card/Button ve NavigationDrawer.

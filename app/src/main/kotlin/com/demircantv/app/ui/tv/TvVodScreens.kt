@@ -287,7 +287,7 @@ private fun TvPoster(
         Card(
             onClick = onOpen,
             onLongClick = onChoices,
-            modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).onPreviewKeyEvent { e ->
+            modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).okPress(onClick = onOpen, onHold = onChoices).onPreviewKeyEvent { e ->
                 val code = e.nativeKeyEvent.keyCode
                 val green = code == KeyEvent.KEYCODE_PROG_GREEN && onFavorite != null
                 val red = code == KeyEvent.KEYCODE_PROG_RED

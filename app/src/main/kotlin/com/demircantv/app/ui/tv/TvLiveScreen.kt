@@ -166,7 +166,7 @@ private fun TvChannelRow(
         selected = playing,
         onClick = onPlay,
         onLongClick = onOptions,
-        modifier = Modifier.onPreviewKeyEvent { e ->
+        modifier = Modifier.okPress(onClick = onPlay, onHold = onOptions).onPreviewKeyEvent { e ->
             val code = e.nativeKeyEvent.keyCode
             val mine = code == KeyEvent.KEYCODE_PROG_GREEN || code == KeyEvent.KEYCODE_PROG_RED
             if (mine && e.type == KeyEventType.KeyUp) {

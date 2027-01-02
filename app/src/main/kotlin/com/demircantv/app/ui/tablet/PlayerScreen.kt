@@ -484,7 +484,7 @@ private fun Controls(
                     vm.fillVideo = !vm.fillVideo
                     onPoke()
                 }
-                RoundIcon(R.drawable.ic_lock, "Ekranı kilitle", onLock)
+                if (!LocalTvUi.current) RoundIcon(R.drawable.ic_lock, "Ekranı kilitle", onLock) // touch only
             }
             if (ui.isLive) {
                 if (!compact) before?.let { RoundIcon(R.drawable.ic_history, "Önceki izlenen: ${it.name}") { vm.playPrevious(); onPoke() } }
@@ -560,6 +560,7 @@ private fun MoreMenu(
     // Gone with the controls (locked, an error): not open again when they come back.
     DisposableEffect(Unit) { onDispose { onOpen(false) } }
     val progress by vm.watchProgress.collectAsStateWithLifecycle()
+    val tv = LocalTvUi.current // the screen lock is for touch
     Box {
         RoundIcon(R.drawable.ic_more_vert, "Diğer seçenekler") { onOpen(true); onPoke() }
         DropdownMenu(expanded = open, onDismissRequest = { onOpen(false) }, containerColor = Dtv.Panel) {
@@ -581,7 +582,7 @@ private fun MoreMenu(
                 }
                 item(R.drawable.ic_subtitles, "Ses ve altyazı") { vm.openTracks() }
                 item(R.drawable.ic_aspect, if (vm.fillVideo) "Sığdır" else "Doldur") { vm.fillVideo = !vm.fillVideo }
-                item(R.drawable.ic_lock, "Ekranı kilitle", onLock)
+                if (!tv) item(R.drawable.ic_lock, "Ekranı kilitle", onLock)
             }
             vm.playingVod?.let { id ->
                 val watched = progress[id]?.finished == true

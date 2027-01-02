@@ -120,6 +120,11 @@ internal fun inLiveGroup(channel: Channel, group: String?, favorites: Set<String
 /** Screen 20: rail, channel list and the small player. Films, series and settings are tabs. */
 @Composable
 fun HomeScreen(vm: MainViewModel) {
+    // With a remote: the TV's own home (drawer, Canlı TV for the remote).
+    if (LocalTvUi.current) {
+        com.demircantv.app.ui.tv.TvHome(vm)
+        return
+    }
     val library by vm.library.collectAsStateWithLifecycle()
     val lib = library ?: Library.EMPTY
     // Each tab keeps its search, group and scroll while another tab is open.

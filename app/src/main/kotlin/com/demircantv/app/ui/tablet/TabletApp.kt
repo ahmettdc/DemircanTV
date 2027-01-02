@@ -9,7 +9,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -59,8 +58,7 @@ private fun TabletContent(vm: MainViewModel) {
         else -> false
     }
     val tv by vm.tvUi.collectAsStateWithLifecycle()
-    // The TV has no small player: leaving the live picture stops the stream.
-    if (offScreen && tv) LaunchedEffect(Unit) { vm.stopPlayback() }
+    // The TV has no small player: the view model stops the stream there (see MainViewModel's init).
     // Not over the key test, which needs the whole page.
     val mini = offScreen && !tv && !vm.keyTestOpen
     Surface(color = Dtv.Ground, modifier = Modifier.fillMaxSize()) {

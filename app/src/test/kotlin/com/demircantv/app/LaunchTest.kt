@@ -45,6 +45,7 @@ import androidx.lifecycle.SavedStateHandle
 import android.content.ActivityNotFoundException
 import android.os.Looper
 import android.view.KeyEvent
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.performSemanticsAction
@@ -1191,8 +1192,8 @@ class LaunchTest {
             compose.waitUntil(5_000) { vm.tvUi.value }
             compose.runOnUiThread { vm.playChannel(vm.library.value!!.channels.first { it.name == "NTV" }) }
             waitFor("CANLI")
-            compose.onNodeWithText("Filmler").performClick()
-            compose.waitUntil(5_000) { !vm.player.ui.value.active }
+            compose.runOnUiThread { vm.tab = HomeTab.MOVIES } // the TV drawer shows only icons while closed
+            compose.waitUntil(10_000) { idleMain(); !vm.player.ui.value.active } // the view model's own work on the main queue
             assertTrue(compose.onAllNodesWithContentDescription("Yayını kapat").fetchSemanticsNodes().isEmpty())
         } finally {
             compose.runOnUiThread { vm.setForceTvUi(false) }
@@ -1243,6 +1244,35 @@ class LaunchTest {
             typed.performImeAction()
             typed.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
         } finally {
+            compose.runOnUiThread { vm.setForceTvUi(false) }
+            compose.waitUntil(5_000) { !vm.tvUi.value }
+        }
+    }
+
+    /** The TV's own Canlı TV: groups, channels and the picture; OK plays, OK again goes full screen. */
+    @Test
+    @Config(sdk = [30], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun theTvHasItsOwnLiveScreen() {
+        // tv-material rows answer the remote's OK (their click action), not a touch.
+        waitFor("Liste ekle")
+        loadSample()
+        try {
+            compose.runOnUiThread { vm.setForceTvUi(true) }
+            compose.waitUntil(5_000) { vm.tvUi.value }
+            compose.runOnUiThread { vm.tab = HomeTab.LIVE }
+            waitFor("Yeşil: favori", substring = true)
+            compose.onAllNodesWithText("Haber").onFirst().performSemanticsAction(SemanticsActions.OnClick) // the group, in the column of groups (left)
+            compose.waitUntil(5_000) { vm.liveGroup == "Haber" }
+            waitFor("Habertürk")
+            assertTrue(compose.onAllNodes(hasText("Show TV") and isChannelRow()).fetchSemanticsNodes().isEmpty())
+            channelRow("Habertürk").performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitUntil(5_000) { vm.currentChannelId == vm.library.value!!.channels.first { it.name == "Habertürk" }.id }
+            waitFor("CANLI")
+            shot("40-tv-canli")
+            channelRow("Habertürk").performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitUntil(5_000) { vm.screen == Screen.Player }
+        } finally {
+            compose.runOnUiThread { vm.liveGroup = null }
             compose.runOnUiThread { vm.setForceTvUi(false) }
             compose.waitUntil(5_000) { !vm.tvUi.value }
         }

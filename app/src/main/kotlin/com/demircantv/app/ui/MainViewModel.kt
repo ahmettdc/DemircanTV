@@ -436,14 +436,20 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     val gesturesSeen: StateFlow<Boolean?> = settings.gesturesSeen.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val updater = container.updater
 
-    var screen by mutableStateOf<Screen>(Screen.Loading)
-        private set
+    private var screenState by mutableStateOf<Screen>(Screen.Loading)
+    var screen: Screen
+        get() = screenState
+        private set(value) {
+            screenState = value
+            stopLiveIfHidden()
+        }
     private var tabState by mutableStateOf(saved.get<String>(KEY_TAB)?.let { n -> HomeTab.entries.firstOrNull { it.name == n } } ?: HomeTab.LIVE)
     var tab: HomeTab
         get() = tabState
         set(value) {
             tabState = value
             saved[KEY_TAB] = value.name
+            stopLiveIfHidden()
         }
     var currentChannelId by mutableStateOf<String?>(null)
         private set
@@ -695,7 +701,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             return
         }
         screen = Screen.Home
-        if (currentChannelId == null) viewModelScope.launch { resumeLastChannel() }
+        if (currentChannelId == null) resumeLater()
     }
 
     /** Changes the address or login of the list in use. */
@@ -703,7 +709,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     fun chooseStart(choice: HomeTab) {
         tab = choice
         screen = Screen.Home
-        if (choice == HomeTab.LIVE && currentChannelId == null) viewModelScope.launch { resumeLastChannel() }
+        if (choice == HomeTab.LIVE && currentChannelId == null) resumeLater()
     }
 
     fun changePlaylist() = openForm(playlist.value)
@@ -728,7 +734,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** "Vazgeç" on the form, or Back: where it was opened from, and the channel stopped for it plays again. */
     fun closeForm() {
         screen = formReturn
-        if (resumeAfterForm && currentChannelId == null) viewModelScope.launch { resumeLastChannel() }
+        if (resumeAfterForm && currentChannelId == null) resumeLater()
         resumeAfterForm = false
     }
 
@@ -806,6 +812,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     // ---------------------------------------------------------------- playback
 
     fun playChannel(channel: Channel, fullscreen: Boolean = false) {
+        resumeJob?.cancel()
         // The channel already on is not started again (a new connection, and providers count them);
         // after an error it tries again. A channel locked after it started still asks for the PIN.
         if (isPlaying(channel)) {
@@ -1362,6 +1369,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     /** Stops whatever plays (the mini player's ✕ too). */
     fun stopPlayback() {
+        resumeJob?.cancel()
         saveProgress()
         forgetVod()
         playingVodId = null
@@ -1832,6 +1840,22 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
         screen = Screen.Home
     }
 
+    /**
+     * The TV has no small player: a live stream whose picture leaves the screen (another tab, a
+     * series, the start screen) stops, rather than playing on unseen. Checked on every move.
+     */
+    private fun stopLiveIfHidden() {
+        if (!tvUi.value) return
+        val ui = player.ui.value
+        if (!ui.active || !ui.isLive) return
+        val hidden = when (screen) {
+            Screen.Home -> tab != HomeTab.LIVE
+            is Screen.SeriesDetail, Screen.Import, Screen.Start -> true
+            else -> false
+        }
+        if (hidden) stopPlayback()
+    }
+
     override fun onCleared() {
         player.release()
     }
@@ -1839,6 +1863,14 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     private fun openPlayer() {
         if (screen != Screen.Player) returnTo = screen
         screen = Screen.Player
+    }
+
+    /** The last channel, started in the background; any channel started or stopped meanwhile cancels it. */
+    private var resumeJob: Job? = null
+
+    private fun resumeLater() {
+        resumeJob?.cancel()
+        resumeJob = viewModelScope.launch { resumeLastChannel() }
     }
 
     private suspend fun resumeLastChannel() {

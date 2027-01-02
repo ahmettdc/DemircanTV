@@ -62,7 +62,10 @@ Her madde bir sürüm.
    - **Odak çerçevesi** (`FocusRing`): TV'de varsayılan göstergeyi kullanan her tıklanabilir öğe odaktayken açık zemin ve beyaz çerçeve alır. Material düğmeleri (Button, IconButton) kendi göstergelerini kullanır; 1. adımda tv-material ile gözden geçirilecek.
    - TV'de küçük oynatıcı yok: canlı yayının görüntüsünden çıkınca (başka sekme, dizi, giriş ekranı) yayın durur. İlk liste yüklenince "İzlemeye başla" giriş ekranını açar.
    - **Telefonla Xtream girişi (QR):** TV'de (ya da zorlanmış TV arayüzünde) Xtream formunun başında QR çıkar. Telefon, TV'nin ev ağında açtığı tek kullanımlık sayfaya gider (`core/phone/PhoneForm.kt`; adreste rastgele 128 bit anahtar, başka yol 404, form kapanınca durur). Gelen bilgiler yalnız forma yazılır, "Kaydet ve yükle"ye TV'den basılır. Trafik ev ağında şifresiz http'dir; 3. adımdaki eşleştirme şifreli olacak.
-1. **TV iskeleti**
+1. **TV iskeleti** (ilk sürüm yapıldı: 0.1.40)
+   - Yapılan: `ui/tv/TvHome.kt` (tv-material 1.1.0 NavigationDrawer, odak gelince açılır; kenarlarda 48/27 dp) ve `ui/tv/TvLiveScreen.kt` (gruplar · kanallar · önizleme; `focusRestorer`, tv `ListItem` odakta açık zemin). OK oynatır, oynayanda OK tam ekran; Yeşil favori, Kırmızı (ya da uzun OK) seçenekler. Tam ekranda ekran kilidi TV'de gizli. `HomeScreen` TV'de `TvHome`'a geçer; diyaloglar (PIN dahil) `TabletContent`'te çizilmeye devam eder.
+   - Bilinen: tv-material satırları dokunmaya cevap vermez; "TV arayüzünü zorla" ile tablette yalnız klavye/kumanda ile denenir. Filmler, Diziler, Rehber ve Ayarlar şimdilik tabletin ekranları (TV çekmecesinin yanında).
+   - Kalan (eski plan maddeleri):
    - `androidx.tv:tv-material` (güncel sürümüne bakılacak): odakta büyüyen Surface/Card/Button ve NavigationDrawer.
    - Listeler düz Compose LazyColumn/LazyRow ile, `focusRestorer()` ve `focusGroup()` kullanılarak.
    - Kenarlarda 48/27 dp güvenli boşluk.
